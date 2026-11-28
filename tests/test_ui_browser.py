@@ -168,6 +168,12 @@ class TestWebExplorerBrowserUI(unittest.TestCase):
             "() => document.querySelectorAll('#deviceList .device-card').length === 9"
         )
         page.wait_for_selector("#fieldTableBody tr .ha-checkbox", state="attached")
+        page.wait_for_function(
+            """() => typeof state !== 'undefined'
+                && Boolean(state.activeDevice)
+                && !state.optimizationPlanPending
+                && state.optimizationPlanDeviceSn === state.activeDevice.serial_number"""
+        )
         page.wait_for_timeout(150)
 
     def _select_device_by_sn(self, page, sn: str, expect_drawer_auto_close: bool = False):
@@ -183,6 +189,13 @@ class TestWebExplorerBrowserUI(unittest.TestCase):
             arg=sn,
         )
         page.wait_for_selector("#fieldTableBody tr .ha-checkbox", state="attached")
+        page.wait_for_function(
+            """(expectedSn) => typeof state !== 'undefined'
+                && state.activeDevice?.serial_number === expectedSn
+                && !state.optimizationPlanPending
+                && state.optimizationPlanDeviceSn === expectedSn""",
+            arg=sn,
+        )
         if expect_drawer_auto_close:
             page.wait_for_function(
                 "() => !document.getElementById('deviceSidebar')?.classList.contains('open')"
@@ -794,6 +807,104 @@ class TestWebExplorerBrowserUI(unittest.TestCase):
         self._assert_modal_fits_and_close(page360, "compareModal", "#btnCloseCompare", "mobile-360")
 
         self._assert_clean_errors(errs360, cons360)
+
+    def test_mobile_action_menu_survives_delayed_optimize_polling(self):
+        page, page_errors, console_errors = self._new_page(MOBILE_IPHONE, is_mobile=True, has_touch=True)
+        page.add_init_script(
+            """
+            (() => {
+              const origFetch = window.fetch.bind(window);
+              window.__holdOptimizeSn = null;
+              window.__heldOptimizeSns = [];
+              window.__heldOptimizeResolvers = [];
+              window.__releaseHeldOptimize = () => {
+                const resolvers = window.__heldOptimizeResolvers.splice(0);
+                resolvers.forEach(fn => fn());
+              };
+              window.fetch = async (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                const holdSn = window.__holdOptimizeSn;
+                if (holdSn && url.includes(`/api/devices/${encodeURIComponent(holdSn)}/optimize_polling`)) {
+                  const res = await origFetch(input, init);
+                  window.__heldOptimizeSns.push(holdSn);
+                  await new Promise((resolve, reject) => {
+                    const signal = init && init.signal;
+                    if (signal && signal.aborted) {
+                      reject(new DOMException('Aborted', 'AbortError'));
+                      return;
+                    }
+                    let settled = false;
+                    const onAbort = () => {
+                      if (settled) return;
+                      settled = true;
+                      reject(new DOMException('Aborted', 'AbortError'));
+                    };
+                    if (signal) {
+                      signal.addEventListener('abort', onAbort, { once: true });
+                    }
+                    window.__heldOptimizeResolvers.push(() => {
+                      if (settled) return;
+                      settled = true;
+                      if (signal) {
+                        signal.removeEventListener('abort', onAbort);
+                      }
+                      resolve();
+                    });
+                  });
+                  return res;
+                }
+                return origFetch(input, init);
+              };
+            })();
+            """
+        )
+
+        self._goto_and_wait_ready(page)
+        page.evaluate("(sn) => { window.__holdOptimizeSn = sn; }", INVERTER_SN)
+
+        page.locator("#btnMobileDevices").click()
+        card = page.locator(f'#deviceList .device-card[data-sn="{INVERTER_SN}"]')
+        card.wait_for(state="visible")
+        with page.expect_response(
+            lambda resp: f"/api/devices/{INVERTER_SN}" in resp.url and resp.request.method == "GET" and resp.status == 200
+        ):
+            card.click()
+
+        page.wait_for_function(
+            "(expectedSn) => document.getElementById('activeDeviceSerial')?.textContent?.trim() === expectedSn",
+            arg=INVERTER_SN,
+        )
+        page.wait_for_selector("#fieldTableBody tr .ha-checkbox", state="attached")
+        page.wait_for_function(
+            "() => !document.getElementById('deviceSidebar')?.classList.contains('open')"
+        )
+        page.wait_for_function(
+            "(expectedSn) => Array.isArray(window.__heldOptimizeSns) && window.__heldOptimizeSns.includes(expectedSn)",
+            arg=INVERTER_SN,
+        )
+
+        # Open row More menu while optimize_polling is still in flight
+        page.locator('.filter-pills .pill[data-filter="writable"]').click()
+        writable_row = page.locator("#fieldTableBody tr.unified-row", has=page.locator(".btn-edit")).first
+        writable_row.locator(".btn-icon-more").click()
+        writable_row.locator(".action-dropdown-menu.show").wait_for(state="visible")
+
+        # Release the delayed optimize_polling response (triggers renderFieldTable({ preserveOpenMenu: true }))
+        page.evaluate("() => { window.__holdOptimizeSn = null; window.__releaseHeldOptimize(); }")
+        page.wait_for_function(
+            """(expectedSn) => typeof state !== 'undefined'
+                && !state.optimizationPlanPending
+                && state.optimizationPlanDeviceSn === expectedSn""",
+            arg=INVERTER_SN,
+        )
+
+        # Open dropdown menu must remain intact and clickable without detaching
+        bounds_item = writable_row.locator(".action-dropdown-menu.show .item-bounds")
+        bounds_item.wait_for(state="visible")
+        bounds_item.click()
+        self._assert_modal_fits_and_close(page, "boundsModal", "#btnCloseBoundsModal", "mobile-390-delayed-opt")
+
+        self._assert_clean_errors(page_errors, console_errors)
 
     # ------------------------------------------------------------------
     # Tablet (768x1024) & Dynamic Resize Round-Trip

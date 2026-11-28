@@ -20,6 +20,8 @@ const state = {
   unifiedFields: [],
   preferredSources: {}, // { [concept_id]: preferred_field_key }
   optimizationPlan: null,
+  optimizationPlanDeviceSn: null,
+  optimizationPlanPending: false,
   activeFields: [],
   selectedHaKeys: new Set(),
   haCategoryOverrides: {}, // { '<SN>:<KEY>': 'primary' | 'diagnostic' }
@@ -47,6 +49,10 @@ const state = {
   rollupIdByMemberKey: new Map(),
   deviceFieldKeysBySn: {},
 };
+
+let selectDeviceSeq = 0;
+let optimizePlanSeq = 0;
+let optimizePlanAbortController = null;
 
 // DOM Elements
 const el = {
@@ -514,7 +520,7 @@ async function fetchDevices() {
     renderDeviceSidebar();
 
     if (state.devices.length > 0 && !state.activeDevice) {
-      selectDevice(state.devices[0].serial_number);
+      await selectDevice(state.devices[0].serial_number);
     }
   } catch (err) {
     console.error('Failed fetching devices:', err);
@@ -598,6 +604,17 @@ async function selectDevice(serialNumber) {
   const dev = state.devices.find(d => d.serial_number === serialNumber);
   if (!dev) return;
 
+  const reqSeq = ++selectDeviceSeq;
+  // Invalidate and abort any in-flight optimization request for a previous device/selection
+  ++optimizePlanSeq;
+  if (optimizePlanAbortController) {
+    optimizePlanAbortController.abort();
+    optimizePlanAbortController = null;
+  }
+  state.optimizationPlan = null;
+  state.optimizationPlanDeviceSn = null;
+  state.optimizationPlanPending = true;
+
   if (state.selectedDeviceSn !== serialNumber) {
     state.preferredSources = {};
   }
@@ -633,11 +650,15 @@ async function selectDevice(serialNumber) {
       fetch(apiPath(`api/devices/${serialNumber}`)),
       fetch(apiPath('api/ha/config')),
     ]);
+    if (reqSeq !== selectDeviceSeq || state.selectedDeviceSn !== serialNumber) return;
+
     const data = await devRes.json();
+    if (reqSeq !== selectDeviceSeq || state.selectedDeviceSn !== serialNumber) return;
 
     if (haRes.ok) {
       try {
         const haData = await haRes.json();
+        if (reqSeq !== selectDeviceSeq || state.selectedDeviceSn !== serialNumber) return;
         if (Array.isArray(haData.selected_fields)) {
           const serverKeys = haData.selected_fields;
           const unmodifiedSerials = new Set(
@@ -718,8 +739,11 @@ async function selectDevice(serialNumber) {
     populateModelDropdown(state.activeDeviceModels, state.activeFields);
     updateFilterCounts();
     renderFieldTable();
-    updateOptimizationPlan();
+    await updateOptimizationPlan();
   } catch (err) {
+    if (reqSeq === selectDeviceSeq) {
+      state.optimizationPlanPending = false;
+    }
     console.error('Failed fetching device fields:', err);
   }
 }
@@ -1965,22 +1989,45 @@ function formatBoundsBadge(field) {
 // Update Polling Optimization Plan & Minimal Model Set
 async function updateOptimizationPlan() {
   if (!state.activeDevice) {
+    ++optimizePlanSeq;
+    if (optimizePlanAbortController) {
+      optimizePlanAbortController.abort();
+      optimizePlanAbortController = null;
+    }
+    state.optimizationPlan = null;
+    state.optimizationPlanDeviceSn = null;
+    state.optimizationPlanPending = false;
     if (el.optimizationBanner) el.optimizationBanner.style.display = 'none';
     return;
   }
 
+  const reqSeq = ++optimizePlanSeq;
   const sn = state.activeDevice.serial_number;
+  if (optimizePlanAbortController) {
+    optimizePlanAbortController.abort();
+  }
+  const abortController = new AbortController();
+  optimizePlanAbortController = abortController;
+  state.optimizationPlanPending = true;
+
   try {
     const res = await fetch(apiPath(`api/devices/${encodeURIComponent(sn)}/optimize_polling`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: abortController.signal,
       body: JSON.stringify({
         selected_keys: Array.from(state.selectedHaKeys),
         preferred_sources: state.preferredSources,
       }),
     });
+    if (reqSeq !== optimizePlanSeq || !state.activeDevice || state.activeDevice.serial_number !== sn) {
+      return;
+    }
     if (!res.ok) return;
     const data = await res.json();
+    if (reqSeq !== optimizePlanSeq || !state.activeDevice || state.activeDevice.serial_number !== sn) {
+      return;
+    }
     state.optimizationPlan = data;
 
     // Render optimization banner
@@ -2074,7 +2121,7 @@ async function updateOptimizationPlan() {
         }
       });
       if (state.viewMode === 'unified') {
-        renderFieldTable();
+        renderFieldTable({ preserveOpenMenu: true });
       }
     } else if (data.assignments && state.unifiedFields) {
       state.unifiedFields.forEach(g => {
@@ -2107,11 +2154,20 @@ async function updateOptimizationPlan() {
         }
       });
       if (state.viewMode === 'unified') {
-        renderFieldTable();
+        renderFieldTable({ preserveOpenMenu: true });
       }
     }
+    state.optimizationPlanDeviceSn = sn;
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
     console.error('Failed optimizing polling:', err);
+  } finally {
+    if (reqSeq === optimizePlanSeq) {
+      state.optimizationPlanPending = false;
+      if (optimizePlanAbortController === abortController) {
+        optimizePlanAbortController = null;
+      }
+    }
   }
 }
 
@@ -2891,7 +2947,7 @@ function renderRollupRow(rollup, isUnified) {
 }
 
 // Render Field Table with Search, Filter & Multi-Column Sorting
-function renderFieldTable() {
+function renderFieldTable(options = {}) {
   const isUnified = state.viewMode === 'unified';
   const sourceItems = isUnified ? state.unifiedFields : state.activeFields;
 
@@ -3036,6 +3092,19 @@ function renderFieldTable() {
   // Apply multi-column sort if criteria are defined
   if (state.sortCriteria.length > 0) {
     displayItems.sort((a, b) => compareFields(a, b, state.sortCriteria));
+  }
+
+  let openMenuRowId = null;
+  let openMenuKey = null;
+  if (options && options.preserveOpenMenu && el.fieldTableBody) {
+    const openMenu = el.fieldTableBody.querySelector('.action-dropdown-menu.show');
+    if (openMenu) {
+      const parentTr = openMenu.closest('tr');
+      if (parentTr && parentTr.id) openMenuRowId = parentTr.id;
+      const wrapper = openMenu.closest('.action-menu-wrapper');
+      const moreBtn = wrapper ? wrapper.querySelector('.btn-icon-more') : null;
+      if (moreBtn && moreBtn.dataset.key) openMenuKey = moreBtn.dataset.key;
+    }
   }
 
   el.fieldTableBody.innerHTML = '';
@@ -4003,6 +4072,27 @@ function renderFieldTable() {
   }
 
   el.fieldTableBody.appendChild(fragment);
+
+  if (openMenuRowId || openMenuKey) {
+    let targetMoreBtn = null;
+    if (openMenuRowId) {
+      const targetRow = document.getElementById(openMenuRowId);
+      if (targetRow && el.fieldTableBody.contains(targetRow)) {
+        targetMoreBtn = targetRow.querySelector('.btn-icon-more');
+      }
+    }
+    if (!targetMoreBtn && openMenuKey) {
+      targetMoreBtn = Array.from(el.fieldTableBody.querySelectorAll('.btn-icon-more'))
+        .find(btn => btn.dataset.key === openMenuKey) || null;
+    }
+    if (targetMoreBtn) {
+      const wrapper = targetMoreBtn.closest('.action-menu-wrapper');
+      const targetMenu = wrapper ? wrapper.querySelector('.action-dropdown-menu') : null;
+      if (targetMenu) {
+        toggleRowActionMenu(targetMoreBtn, targetMenu);
+      }
+    }
+  }
 }
 
 function lookupEnumSymbol(field, val) {
