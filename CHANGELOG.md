@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.3](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.2...v3.10.3) (2026-11-30)
+
+
+### Fixed
+
+* **state:** add pv_link power plausibility bounds to reject 30510 W glitches ([a1df04d](https://github.com/edalquist/pwrcell_sunspec/commit/a1df04d4689d7264c6078a6951563b9b10935a2e))
+* **state:** add pv_link power plausibility bounds to reject 30510 W glitches ([097e3cc](https://github.com/edalquist/pwrcell_sunspec/commit/097e3cc6a41ef46bd6eadbf2f49181de6526d9a7))
+
 ## [3.10.2](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.1...v3.10.2) (2026-11-28)
 
 
