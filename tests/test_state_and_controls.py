@@ -1223,6 +1223,120 @@ class TestStateAndControls(unittest.TestCase):
             self.assertIsNone(f_bad2.value)
         self.assertEqual(len(cm_new.records), 1)
 
+    def test_validate_field_value_pv_link_power_bounds(self):
+        """PV Link devices enforce tighter power bounds (-1,000 W..10,000 W) without affecting inverter/battery."""
+        from pwrcell.state import validate_field_value
+
+        # Out-of-bounds PV Link W readings (including 30510 W / 15255 W firmware glitches)
+        for bad_w in (30510.0, 15255.0, 10001.0, -1500.0):
+            self.assertIsNone(validate_field_value(bad_w, units="W", name="P", device_type="pv_link", log_warning=False))
+
+        # Out-of-bounds PV Link kW readings
+        for bad_kw in (30.51, -1.5):
+            self.assertIsNone(validate_field_value(bad_kw, units="kW", name="P", device_type="pv_link", log_warning=False))
+
+        # Valid PV Link W and kW readings (including boundaries)
+        for good_w in (0.0, 2500.0, 10000.0, -50.0, -1000.0):
+            self.assertEqual(validate_field_value(good_w, units="W", name="P", device_type="pv_link"), good_w)
+
+        for good_kw in (2.5, -0.1, 10.0):
+            self.assertEqual(validate_field_value(good_kw, units="kW", name="P", device_type="pv_link"), good_kw)
+
+        # Non-pv_link devices (battery, inverter, None) retain global 1 MW limits
+        for dev_t in ("battery", "inverter", None):
+            self.assertEqual(validate_field_value(30510.0, units="W", name="P", device_type=dev_t), 30510.0)
+            self.assertEqual(validate_field_value(64554.0, units="W", name="WChaRteMax", device_type=dev_t), 64554.0)
+
+    def test_pv_link_30510_rebus_power_glitch_rejected_and_recovers(self):
+        """Model 64207 REbus_status.P=30510 W and Model 404 DCW=30510 W glitches on PV Link are rejected and recover cleanly."""
+        pv_link = self.state.register_device(
+            serial_number="000100034E68",
+            slave_id=4,
+            device_type="pv_link",
+            model_name="PV Link",
+        )
+
+        # Poll 1: valid 0 W at night
+        self.state.update_from_modbus_points(
+            serial_number=pv_link.serial_number,
+            model_id=64207,
+            raw_values={"P": 0},
+            computed_values={"P": 0},
+        )
+        self.assertEqual(pv_link.fields["pv_link.REbus_status.P"].value, 0)
+        view1 = self.state.get_compound_view("rebus_power", device_sn=pv_link.serial_number)
+        self.assertIsNotNone(view1)
+        self.assertEqual(view1.latest_value, 0)
+
+        # Poll 2: transient 30510 W (0x772E) firmware glitch -> rejected with single WARNING
+        with self.assertLogs("pwrcell.state", level="WARNING") as cm_warn:
+            self.state.update_from_modbus_points(
+                serial_number=pv_link.serial_number,
+                model_id=64207,
+                raw_values={"P": 30510},
+                computed_values={"P": 30510},
+            )
+        self.assertEqual(len(cm_warn.records), 1)
+        self.assertIsNone(pv_link.fields["pv_link.REbus_status.P"].value)
+        view2 = self.state.get_compound_view("rebus_power", device_sn=pv_link.serial_number)
+        self.assertIsNotNone(view2)
+        self.assertIsNone(view2.latest_value)
+
+        # If Model 404 string_combiner.DCW=0 is also populated, compound rebus_power falls back cleanly to 0
+        self.state.update_from_modbus_points(
+            serial_number=pv_link.serial_number,
+            model_id=404,
+            raw_values={"DCW": 0, "DCW_SF": 0},
+            computed_values={"DCW": 0, "DCW_SF": 0},
+        )
+        view2_fallback = self.state.get_compound_view("rebus_power", device_sn=pv_link.serial_number)
+        self.assertIsNotNone(view2_fallback)
+        self.assertEqual(view2_fallback.latest_value, 0)
+
+        # Poll 3: Model 64207 recovers to 0 W and logs INFO recovery
+        with self.assertLogs("pwrcell.state", level="INFO") as cm_rec:
+            self.state.update_from_modbus_points(
+                serial_number=pv_link.serial_number,
+                model_id=64207,
+                raw_values={"P": 0},
+                computed_values={"P": 0},
+            )
+        self.assertEqual(pv_link.fields["pv_link.REbus_status.P"].value, 0)
+        info_msgs = [r.getMessage() for r in cm_rec.records if r.levelno == logging.INFO and "recovered" in r.getMessage()]
+        self.assertEqual(len(info_msgs), 1)
+        view3 = self.state.get_compound_view("rebus_power", device_sn=pv_link.serial_number)
+        self.assertIsNotNone(view3)
+        self.assertEqual(view3.latest_value, 0)
+
+        # Partial update via set_field(..., units=None) still enforces pv_link power bound via existing.units
+        f_partial = self.state.set_field(
+            device_sn=pv_link.serial_number,
+            name="P",
+            sub_group="REbus_status",
+            value=30510,
+            raw_value=30510,
+            units=None,
+        )
+        self.assertIsNone(f_partial.value)
+
+        # Model 404 DCW=30510 on PV Link is also rejected
+        self.state.update_from_modbus_points(
+            serial_number=pv_link.serial_number,
+            model_id=404,
+            raw_values={"DCW": 30510, "DCW_SF": 0},
+            computed_values={"DCW": 30510, "DCW_SF": 0},
+        )
+        self.assertIsNone(pv_link.fields["pv_link.string_combiner.DCW"].value)
+
+        # Model 64207 P=30510 on an inverter is NOT rejected by the pv_link override
+        self.state.update_from_modbus_points(
+            serial_number=self.inv.serial_number,
+            model_id=64207,
+            raw_values={"P": 30510},
+            computed_values={"P": 30510},
+        )
+        self.assertEqual(self.inv.fields["inverter.REbus_status.P"].value, 30510)
+
 
 if __name__ == "__main__":
     unittest.main()
