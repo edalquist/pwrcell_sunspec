@@ -50,6 +50,14 @@ _BOUNDS_BY_KIND = {
     "power_kw": ("power", -1000.0, 1000.0),
     "current": ("current", -1000.0, 1000.0),    # whole-home CT services up to 1,000A
 }
+# Device-type-specific plausibility overrides keyed by (device_type, kind).
+# Generac PV Link optimizers (S2501/S2502) are rated for 2,500 W continuous output;
+# their firmware can emit transient 30,510 W (0x772E) glitches on Model 64207
+# REbus_status.P at night while cycling between LOW_SUN and CONNECTING_INPUT.
+_DEVICE_BOUNDS_OVERRIDES: Dict[Tuple[str, str], Tuple[str, float, float]] = {
+    ("pv_link", "power"): ("power", -1000.0, 10000.0),
+    ("pv_link", "power_kw"): ("power", -1.0, 10.0),
+}
 _KIND_BY_UNIT = {
     "V": "voltage", "HZ": "frequency", "%": "percent",
     "°C": "temperature", "C": "temperature", "DEG C": "temperature", "DEGC": "temperature",
@@ -66,6 +74,7 @@ def _check_field_bounds(
     units: Optional[str] = None,
     device_class: Optional[str] = None,
     name: Optional[str] = None,
+    device_type: Optional[str] = None,
 ) -> Tuple[Optional[Any], Optional[str]]:
     """Check a parsed/scaled field value against physical plausibility bounds.
 
@@ -91,7 +100,10 @@ def _check_field_bounds(
         if kind is None:
             kind = _KIND_BY_DEVICE_CLASS.get((device_class or "").strip().lower())
         if kind is not None:
-            label, lo, hi = _BOUNDS_BY_KIND[kind]
+            dev_type_norm = (device_type or "").strip().lower()
+            label, lo, hi = _DEVICE_BOUNDS_OVERRIDES.get(
+                (dev_type_norm, kind), _BOUNDS_BY_KIND[kind]
+            )
             if value < lo or value > hi:
                 return None, label
 
@@ -105,6 +117,7 @@ def validate_field_value(
     name: Optional[str] = None,
     *,
     log_warning: bool = True,
+    device_type: Optional[str] = None,
 ) -> Optional[Any]:
     """Validate a parsed/scaled field value against physical plausibility bounds.
 
@@ -116,6 +129,7 @@ def validate_field_value(
         units=units,
         device_class=device_class,
         name=name,
+        device_type=device_type,
     )
     if rejected_label and rejected_label != "overflow" and log_warning:
         logger.warning("Rejected out-of-bounds %s reading %s for %s (%s)", rejected_label, value, name, units)
@@ -1968,11 +1982,18 @@ class StateStore:
 
             # Validate value against physical plausibility, suppressing vendor pseudo-sentinels and repeat warnings
             if value is not None:
+                eff_units = units if units is not None else (existing.units if existing else None)
+                eff_device_class = (
+                    ha_hint.device_class
+                    if (ha_hint and ha_hint.device_class)
+                    else (existing.ha_hint.device_class if (existing and existing.ha_hint) else None)
+                )
                 validated_val, rejected_label = _check_field_bounds(
                     value,
-                    units=units,
-                    device_class=ha_hint.device_class if ha_hint else None,
+                    units=eff_units,
+                    device_class=eff_device_class,
                     name=name,
+                    device_type=dev.device_type,
                 )
                 if rejected_label is not None:
                     orig_val = value
@@ -1987,7 +2008,7 @@ class StateStore:
                                 rejected_label,
                                 orig_raw,
                                 orig_val,
-                                units,
+                                eff_units,
                                 key,
                                 dev.serial_number,
                             )
@@ -1999,7 +2020,7 @@ class StateStore:
                                 rejected_label,
                                 orig_val,
                                 name,
-                                units,
+                                eff_units,
                                 dev.serial_number,
                             )
                         else:
@@ -2008,7 +2029,7 @@ class StateStore:
                                 rejected_label,
                                 orig_val,
                                 name,
-                                units,
+                                eff_units,
                                 dev.serial_number,
                             )
                 else:
@@ -2020,7 +2041,7 @@ class StateStore:
                             key,
                             dev.serial_number,
                             value,
-                            units,
+                            eff_units,
                         )
 
             if raw_value is None and value is not None:

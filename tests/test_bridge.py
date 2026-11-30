@@ -1119,6 +1119,56 @@ class TestHomeAssistantBridge(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(pv.fields["pv_link.pvlink_status.Ena"].value, "DISABLE")
 
+    def test_pv_link_rebus_power_glitch_never_published_to_mqtt(self):
+        """A 30510 W PV Link REbus_status.P glitch must never be published to Home Assistant MQTT."""
+        pv_dev = self.client.state.register_device(
+            serial_number="000100034E68",
+            slave_id=21,
+            device_type="pv_link",
+            model_name="PV Link",
+        )
+        self.client.state.subscribe(self.bridge._on_field_update)
+        self.client.state.subscribe_compound(self.bridge._on_compound_update)
+
+        self.bridge.selected_field_keys = ["000100034E68:pv_link.compound.rebus_power"]
+        self.bridge._selected_set = set(self.bridge.selected_field_keys)
+        self.bridge.publish_discovery()
+        self.mock_mqttc.reset_mock()
+
+        # Poll 1: 0 W
+        self.client.state.update_from_modbus_points(
+            serial_number=pv_dev.serial_number,
+            model_id=64207,
+            raw_values={"P": 0},
+            computed_values={"P": 0},
+        )
+        # Poll 2: 30510 W glitch (rejected by bounds check -> value=None -> bridge skips publish)
+        self.client.state.update_from_modbus_points(
+            serial_number=pv_dev.serial_number,
+            model_id=64207,
+            raw_values={"P": 30510},
+            computed_values={"P": 30510},
+        )
+        # Poll 3: 0 W recovery
+        self.client.state.update_from_modbus_points(
+            serial_number=pv_dev.serial_number,
+            model_id=64207,
+            raw_values={"P": 0},
+            computed_values={"P": 0},
+        )
+
+        state_topic = "pwrcell/000100034e68/rebus_power/state"
+        published_states = [
+            call[0][1]
+            for call in self.mock_mqttc.publish.call_args_list
+            if call[0][0] == state_topic
+        ]
+        self.assertGreaterEqual(len(published_states), 1)
+        self.assertNotIn("30510", published_states)
+        self.assertNotIn("", published_states)
+        self.assertNotIn("None", published_states)
+        self.assertTrue(all(val == "0" for val in published_states))
+
 
 if __name__ == "__main__":
     unittest.main()
