@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.4](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.3...v3.10.4) (2026-12-14)
+
+
+### Fixed
+
+* **deps:** update alpine docker tag to v3.25 ([#46](https://github.com/edalquist/pwrcell_sunspec/issues/46)) ([e943b88](https://github.com/edalquist/pwrcell_sunspec/commit/e943b888a73f1724bf71f4b691f44f7176e6ec96))
+* **deps:** update python non-major dependencies ([#48](https://github.com/edalquist/pwrcell_sunspec/issues/48)) ([14fcdde](https://github.com/edalquist/pwrcell_sunspec/commit/14fcdde86b5c5ba2800b38de06115ade6a37f938))
+
 ## [3.10.3](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.2...v3.10.3) (2026-11-30)
 
 
