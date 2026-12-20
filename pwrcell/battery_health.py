@@ -52,6 +52,16 @@ _CHARGING_BATTERY_STATES = frozenset({
     "EQUALIZE_CHARGING_BATTERY",
 })
 
+_INVERTER_RELEVANT_FIELDS = frozenset({
+    "system_mode",
+    "SysMd",
+    "inverter_state_name",
+    "inverter_state",
+    "St",
+    "InvSt",
+    "inverter_max_power_w",
+})
+
 
 def expand_derived_dependency_paths(paths: Iterable[str]) -> List[str]:
     """Expand any ``battery.health.*`` derived paths to include their backing SunSpec paths."""
@@ -154,6 +164,8 @@ class BatteryHealthCalculator:
             self.recompute_device(field.device_sn)
         elif dev_type in ("inverter", "rebus_beacon"):
             # Mode or islanded state changes affect target SoC & ETA for all batteries
+            if field.name not in _INVERTER_RELEVANT_FIELDS:
+                return
             for bat in self.state_store.get_devices_by_type("battery"):
                 self.recompute_device(bat.serial_number)
 
@@ -658,6 +670,14 @@ class BatteryHealthCalculator:
                 group_path: Optional[str] = None,
                 group_label: Optional[str] = None,
             ) -> None:
+                target_key = (
+                    f"battery.health.{group_path.strip('.')}.{name}"
+                    if group_path
+                    else f"battery.health.{name}"
+                )
+                existing = dev.fields.get(target_key)
+                if existing is not None and existing.value == value:
+                    return
                 hint = HomeAssistantHint(
                     platform="sensor",
                     device_class=device_class,

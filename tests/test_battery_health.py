@@ -259,6 +259,24 @@ class TestBatteryHealthCalculator(unittest.TestCase):
         snap = self.calc.get_battery_health_snapshot(self.bat_sn)
         self.assertIsNone(snap["modules"][0]["temp_delta_c"])
 
+    def test_unrelated_inverter_updates_and_unchanged_recompute_do_not_emit_health_events(self):
+        self._populate_battery(module_count=2)
+        self.calc.attach()
+
+        emitted: list[str] = []
+        self.store.subscribe(lambda f: emitted.append(f.key) if f.key.startswith("battery.health.") else None)
+
+        # Unrelated inverter metric must not trigger battery health recomputation
+        self.store.set_field(
+            self.inv_sn, "_unrelated_metric", value=123.0, units="W",
+            source=FieldSource.MQTT_PUSH, sub_group="live",
+        )
+        self.assertEqual(emitted, [])
+
+        # Recomputing with unchanged underlying metrics must not re-emit field updates
+        self.calc.recompute_device(self.bat_sn, force=True)
+        self.assertEqual(emitted, [])
+
     def test_poller_dependency_expansion_for_derived_paths(self):
         self._populate_battery(module_count=2)
         expanded = expand_derived_dependency_paths([

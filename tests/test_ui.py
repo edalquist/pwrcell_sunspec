@@ -31,6 +31,7 @@ class TestWebExplorerApi(unittest.TestCase):
             mock.patch("pwrcell.bridge.get_default_published_topics_path", return_value=tmp / ".ha_published_topics.json"),
             mock.patch("pwrcell.grouping.get_default_grouping_config_path", return_value=tmp / "custom_groupings.yaml"),
             mock.patch("pwrcell.mapping._resolve_mappings_path", return_value=tmp_mappings),
+            mock.patch("pwrcell.calibration.get_default_calibration_state_path", return_value=tmp / "battery_calibration.json"),
         ]
         for p in cls._patches:
             p.start()
@@ -360,23 +361,26 @@ class TestWebExplorerApi(unittest.TestCase):
         bounded_q.put_nowait({"type": "stale_1"})
         bounded_q.put_nowait({"type": "stale_2"})
 
-        with self.app.sse_lock:
-            self.app.sse_queues.append(bounded_q)
         try:
-            self.client.state.set_field(
-                device_sn="000100070008",
-                name="_test_sse_eviction_metric",
-                label="Test SSE Eviction",
-                description="Temporary test metric",
-                value=999,
-                raw_value=999,
-                units="W",
-                source=FieldSource.MQTT_PUSH,
-                sub_group="live",
-            )
-            items = []
-            while not bounded_q.empty():
-                items.append(bounded_q.get_nowait())
+            # Hold state._lock (RLock, acquired outside sse_lock to match set_field -> on_field_change order)
+            # so background _mock_sim_loop cannot interleave a compound_update into bounded_q.
+            with self.client.state._lock:
+                with self.app.sse_lock:
+                    self.app.sse_queues.append(bounded_q)
+                self.client.state.set_field(
+                    device_sn="000100070008",
+                    name="_test_sse_eviction_metric",
+                    label="Test SSE Eviction",
+                    description="Temporary test metric",
+                    value=999,
+                    raw_value=999,
+                    units="W",
+                    source=FieldSource.MQTT_PUSH,
+                    sub_group="live",
+                )
+                items = []
+                while not bounded_q.empty():
+                    items.append(bounded_q.get_nowait())
             self.assertEqual(len(items), 2)
             self.assertEqual(items[0], {"type": "stale_2"})
             self.assertEqual(items[1]["type"], "field_update")
