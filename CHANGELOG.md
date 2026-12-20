@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.0](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.3...v3.11.0) (2026-12-20)
+
+
+### Added
+
+* add Battery Health diagnostics view, opt-in BMS calibration, and stale-MQTT fallback ([5efae5f](https://github.com/edalquist/pwrcell_sunspec/commit/5efae5ff93ac3b5558a8da84d3d6f4d3c33e1f5b))
+* **battery:** add derived battery health, module skew, and runtime sensors ([d3fa63a](https://github.com/edalquist/pwrcell_sunspec/commit/d3fa63af0ec9b9b1e5606292e344790b62edda1c))
+* **calibration:** add opt-in fail-safe BMS battery calibration state machine ([c83820a](https://github.com/edalquist/pwrcell_sunspec/commit/c83820a25a3a49412da04343fa69fb7c9b3df99b))
+* **ui:** add Battery Health view, opt-in calibration UI, and Lovelace YAML generator ([76b9611](https://github.com/edalquist/pwrcell_sunspec/commit/76b96113f593a9473ae64c3052a35ba04f139712))
+
+
+### Fixed
+
+* **battery:** scope health recomputation and eliminate SSE eviction test race ([d21e808](https://github.com/edalquist/pwrcell_sunspec/commit/d21e808280612ad4a2dd718b8178023049fde710))
+* **client:** seed initial mock telemetry snapshot before attaching health and calibration ([52252a3](https://github.com/edalquist/pwrcell_sunspec/commit/52252a34fd4a8726ab47cc61b40707674015ec80))
+* **deps:** update alpine docker tag to v3.25 ([#46](https://github.com/edalquist/pwrcell_sunspec/issues/46)) ([e943b88](https://github.com/edalquist/pwrcell_sunspec/commit/e943b888a73f1724bf71f4b691f44f7176e6ec96))
+* **deps:** update python non-major dependencies ([#48](https://github.com/edalquist/pwrcell_sunspec/issues/48)) ([14fcdde](https://github.com/edalquist/pwrcell_sunspec/commit/14fcdde86b5c5ba2800b38de06115ade6a37f938))
+* **state:** fall back to fresh Modbus when compound MQTT telemetry is stale ([27c2790](https://github.com/edalquist/pwrcell_sunspec/commit/27c27909534d5321bc9028e9d5176118fc46f9d7))
+
 ## [3.10.3](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.2...v3.10.3) (2026-11-30)
 
 
