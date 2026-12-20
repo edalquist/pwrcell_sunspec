@@ -812,11 +812,20 @@ class UnifiedDevice:
         }
 
 
+DEFAULT_MQTT_STALE_FALLBACK_SECONDS = 90.0
+
+
 class StateStore:
     """Central state store managing all devices and field streams."""
 
-    def __init__(self, catalog: Optional[ModelCatalog] = None, offset_file: Optional[Path] = None):
+    def __init__(
+        self,
+        catalog: Optional[ModelCatalog] = None,
+        offset_file: Optional[Path] = None,
+        mqtt_stale_fallback_seconds: float = DEFAULT_MQTT_STALE_FALLBACK_SECONDS,
+    ):
         self.catalog = catalog or get_catalog()
+        self.mqtt_stale_fallback_seconds = float(mqtt_stale_fallback_seconds)
         self.devices: Dict[str, UnifiedDevice] = {}  # serial_number -> UnifiedDevice
         self.devices_by_slave_id: Dict[int, UnifiedDevice] = {}
         self._listeners: List[Callable[[StateField], None]] = []
@@ -1230,12 +1239,25 @@ class StateStore:
 
         has_mqtt_val = mqtt_val is not None and mqtt_upd is not None
         has_mb_val = mb_val is not None and mb_upd is not None
+        mqtt_stale_fallback = False
 
         if not is_modbus_preferred and has_mqtt_val:
-            # MQTT is selected: ignore Modbus updates for this grouped sensor's active value
-            latest_val = mqtt_val
-            latest_src = FieldSource.MQTT_PUSH.value
-            latest_upd = mqtt_upd
+            mqtt_is_stale = (
+                has_mb_val
+                and mb_upd > mqtt_upd
+                and (mb_upd - mqtt_upd) > self.mqtt_stale_fallback_seconds
+            )
+            if mqtt_is_stale:
+                # MQTT push is stale relative to live Modbus polling; fail over temporarily.
+                latest_val = mb_val
+                latest_src = FieldSource.MODBUS_POLL.value
+                latest_upd = mb_upd
+                mqtt_stale_fallback = True
+            else:
+                # MQTT is selected and fresh: ignore Modbus updates for this grouped sensor's active value
+                latest_val = mqtt_val
+                latest_src = FieldSource.MQTT_PUSH.value
+                latest_upd = mqtt_upd
         elif is_modbus_preferred and has_mb_val:
             # Modbus explicitly preferred
             latest_val = mb_val
@@ -1477,6 +1499,7 @@ class StateStore:
             latest_value=latest_val,
             latest_source=latest_src,
             latest_updated=latest_upd,
+            mqtt_stale_fallback=mqtt_stale_fallback,
             delta=delta,
             match_pct=match_pct,
             modbus_candidates=candidates,

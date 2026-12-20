@@ -99,10 +99,25 @@ Once the add-on connects to the MQTT broker, the following entities are automati
   - `sensor.pwrcell_battery_state_of_charge` (%)
   - `sensor.pwrcell_battery_state_of_health` (%)
   - `sensor.pwrcell_battery_battery_power` (W)
+  - Derived Battery Health & Runtime sensors (automatically computed with zero HA templates): pack & per-module Cell Voltage Skew (`mV`), Module Voltage Spread (`V`), Module Temperature Spread (`temperature_delta`), Effective Energy Capacity (`kWh`), DC Round-Trip Efficiency (`%`), Equivalent Full Cycles, Target SoC (`%`), Estimated Time to Target (`h`), and Estimated Target Time (`timestamp`).
 - **PWRcell Controls**:
   - `select.rebus_beacon_rebus_dir_system_operating_mode` (Interactive dropdown with `SELF_SUPPLY`, `CLEAN_BACKUP`, `PRIORITY_BACKUP`, etc.)
 - **PWRcell PV Links**:
   - String power (W) and accumulated energy (kWh) per string.
+
+---
+
+## Battery Health & Opt-In BMS Calibration
+
+Open the Web Explorer and click **🔋 Battery Health** in the top header to view live pack and per-module diagnostics (auto-sized for any module count, e.g. 3–6+ modules) and export a ready-to-paste **100% stock-card Home Assistant Lovelace YAML** view (no HACS cards required) for 24-hour and 90-day Recorder charts.
+
+### Opt-In BMS Calibration
+BMS calibration is **disabled by default** and can be opted into from the **Battery Health** page inside the Web Explorer. When enabled, the add-on:
+- Publishes `sensor`, `binary_sensor`, `button`, `number`, and `select` calibration entities to Home Assistant via MQTT Discovery (and automatically removes them if you toggle the feature back off).
+- Runs a restart-safe, checksum-verified 4-phase state machine (`DISCHARGING → RESTING → RECHARGING → TOP_BALANCING → COMPLETING → IDLE`) persisted atomically to `/data/battery_calibration.json` with rolling `.bak` backup, corrupt-file quarantine, and automated hardware safety recovery.
+- Supports both `SELL` (grid export) and `SELF_SUPPLY` (zero-export safe) discharge modes, configurable current/temperature/threshold limits, automatic setpoint snapshot & restore, grid-outage (`ISLANDED`) emergency abort to `PRIORITY_BACKUP`, and optional external MQTT write-locking while active.
+
+For optional push notifications on phase transitions and daily due reminders, import [`blueprints/automation/pwrcell_battery_health_notifications.yaml`](blueprints/automation/pwrcell_battery_health_notifications.yaml) into Home Assistant (**Settings** > **Automations & Scenes** > **Blueprints** > **Import Blueprint**).
 
 ---
 

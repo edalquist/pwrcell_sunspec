@@ -12,6 +12,7 @@ selected_fields:
 - battery.battery.SoCRsvMax
 - battery.battery.SoCRsvMin
 - battery.battery.State
+- battery.battery.WHRtg
 - battery.compound.battery_ac_charged_energy
 - battery.compound.battery_ac_discharged_energy
 - battery.compound.battery_exported_energy
@@ -22,6 +23,16 @@ selected_fields:
 - battery.compound.battery_voltage
 - battery.compound.max_cell_voltage
 - battery.compound.min_cell_voltage
+- battery.health.cell_voltage_skew
+- battery.health.dc_round_trip_efficiency
+- battery.health.effective_energy_capacity
+- battery.health.equivalent_cycles
+- battery.health.estimated_runtime
+- battery.health.estimated_target_time
+- battery.health.module.*.cell_voltage_skew
+- battery.health.module_temperature_spread
+- battery.health.module_voltage_spread
+- battery.health.target_soc
 - battery.lithium_ion_string.ModTmpAvg
 - battery.lithium_ion_string.ModTmpMax
 - battery.lithium_ion_string.ModTmpMin

@@ -42,6 +42,7 @@ Writing to this dropdown issues an immediate Modbus command to `rebus_beacon.REb
 | `FULL_EXPORT` | Discharges battery and exports maximum solar to the utility for demand programs. |
 
 ### Header Action Buttons
+- **🔋 Battery Health**: Opens the detailed Battery Health diagnostics view, opt-in BMS calibration controls, and stock-card Lovelace YAML generator.
 - **⚡ Compare Telemetry**: Opens the Modbus vs. MQTT push correlation analysis modal.
 - **💡 Suggestions**: Surfaces candidate register pairings detected by the correlation engine.
 - **🔒 Safety Policy**: Displays Modbus registers locked by system safety rules to prevent hazardous writes.
@@ -256,4 +257,19 @@ Install the optional Playwright dev dependencies and run the desktop/tablet/mobi
 .venv/bin/python3 -m playwright install chromium
 PWRCELL_REQUIRE_BROWSER_TESTS=1 .venv/bin/python3 -m unittest tests/test_ui_browser.py -v
 ```
+
+---
+
+## 12. Battery Health View & Opt-In BMS Calibration
+
+Click **🔋 Battery Health** in the top header (or under **⚙️ Tools** on mobile) to switch from the Field Explorer into the dedicated battery diagnostics view:
+
+- **Pack Diagnostic Summary**: Displays an overall health badge (`Healthy & Balanced`, `Watch Skew / Thermal Gradient`, or `Attention Needed`), State of Health, Effective vs. Nameplate Capacity, Pack Cell Skew (`mV`), Module Voltage & Temperature Spreads (`temperature_delta`, toggleable between `°C` and `°F`), Lifetime Throughput / DC Round-Trip Efficiency / Equivalent Cycles, and Target SoC + ETA.
+- **Dynamic Module Table**: Automatically lists every discovered module (`1..N`) from SunSpec Models `804` and `64252` with SoH, SoC, Module Voltage (Δ from mean), Cell Voltage Avg/Min/Max, Intra-Module Skew badge, Temperature Avg/Min/Max, and Intra-Module ΔT.
+- **Opt-In BMS Calibration**:
+  - Disabled by default; toggle **Enable BMS Calibration (Opt-In)** to expose native Home Assistant calibration entities via MQTT Discovery (`Start` / `Abort` buttons, state/due/pre-flight sensors, and threshold/current/discharge-mode config entities). Disabling safely aborts any active cycle, restores hardware setpoints, and removes the calibration discovery topics.
+  - **Fail-Safe Persistence**: State is saved atomically in `battery_calibration.json` with a SHA-256 checksum and `.bak` backup. Corrupt files are quarantined and automatically recovered; active cycles that exceed 24 hours, lack a valid snapshot, or have invalid timestamps automatically restore snapshotted settings or run hardware safety repairs (`SoCMin`/`SoCRsvMin` floor `15%`, `AChaMax >= 15 A`, `SELL → CLEAN_BACKUP`).
+  - **Safety Interlocks**: Checks pre-flight readiness (`GRID_CONNECTED`, min module temp above threshold), serializes to one cabinet at a time, aborts immediately on `ISLANDED*` grid outages to `PRIORITY_BACKUP` (`100%` max reserve), supports Zero-Export `SELF_SUPPLY` discharge mode, and optionally locks external MQTT setpoint writes while active.
+- **HA Dashboard YAML Generator**: Click **📋 HA Dashboard YAML** to generate a ready-to-paste **100% stock-card** Lovelace `sections` view (zero HACS cards) pre-filled with your exact MQTT Discovery entity IDs, discovered module count, and chosen `°C`/`°F` unit.
+- **Optional Notification Blueprint**: Import `blueprints/automation/pwrcell_battery_health_notifications.yaml` into Home Assistant for phase-transition alerts and daily health-check reminders.
 

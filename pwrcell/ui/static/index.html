@@ -68,6 +68,7 @@
       </div>
 
       <div class="header-status" id="headerStatusPanel">
+        <button class="btn btn-secondary btn-sm" id="btnOpenBatteryHealth" title="View detailed battery health diagnostics and opt-in BMS calibration">🔋 Battery Health</button>
         <button class="btn btn-secondary btn-sm" id="btnOpenCompare" title="Compare live push telemetry with Modbus registers">⚡ Compare Telemetry</button>
         <button class="btn btn-secondary btn-sm suggestion-header-btn" id="btnOpenSuggestions" title="Review suggested field groupings" style="display: none;">
           💡 Suggestions (<span id="cntHeaderSuggestions">0</span>)
@@ -281,6 +282,29 @@
             </tbody>
           </table>
         </div>
+
+        <!-- Battery Health & Opt-In BMS Calibration View -->
+        <section class="battery-health-view" id="batteryHealthView" style="display: none;">
+          <div class="bh-header-bar">
+            <div class="bh-title-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnBackToExplorer">← Explorer</button>
+              <h2>🔋 Battery Health &amp; Diagnostics</h2>
+              <select id="bhBatterySelect" class="model-dropdown" style="display: none;" aria-label="Select battery cabinet"></select>
+            </div>
+            <div class="bh-header-actions">
+              <select id="bhTempUnitSelect" class="model-dropdown" aria-label="Temperature display unit">
+                <option value="C">°C</option>
+                <option value="F">°F</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshBatteryHealth">🔄 Refresh</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnOpenLovelaceExport">📋 HA Dashboard YAML</button>
+            </div>
+          </div>
+
+          <div id="bhContent" class="bh-content">
+            <div class="empty-state">Loading battery health diagnostics...</div>
+          </div>
+        </section>
       </main>
     </div>
 
@@ -885,6 +909,61 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="btnCancelRescan">Cancel</button>
         <button class="btn btn-primary" id="btnExecuteRescan">🔍 Start Scan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lovelace Dashboard YAML Export Modal -->
+  <div class="modal-overlay" id="lovelaceExportModal">
+    <div class="modal-content modal-lg">
+      <div class="modal-header">
+        <h3>📋 Export Home Assistant Battery Health View YAML</h3>
+        <button class="modal-close" id="btnCloseLovelaceExport">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="bh-modal-desc">
+          Uses <strong>100% stock Home Assistant cards</strong> (zero HACS dependencies) pre-filled with your discovered serial numbers, module count, and exact MQTT Discovery entity IDs. Paste into a new Lovelace dashboard view in YAML mode.
+        </p>
+        <div class="bh-export-controls">
+          <label class="toggle-label">
+            <span>Temperature Unit:</span>
+            <select id="lovelaceTempUnit" class="model-dropdown">
+              <option value="F">°F (Fahrenheit)</option>
+              <option value="C">°C (Celsius)</option>
+            </select>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="lovelaceIncludeCal" checked />
+            <span>Include BMS Calibration section</span>
+          </label>
+        </div>
+        <pre class="yaml-preview" id="lovelaceYamlOutput">Loading YAML...</pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnDownloadLovelaceYaml">⬇ Download .yaml</button>
+        <button class="btn btn-primary" id="btnCopyLovelaceYaml">📋 Copy YAML</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Calibration Start Confirmation Modal -->
+  <div class="modal-overlay" id="calStartConfirmModal">
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3>Start BMS Battery Calibration?</h3>
+        <button class="modal-close" id="btnCloseCalConfirm">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="bh-modal-desc" id="calConfirmSummary">
+          This will snapshot your current operating mode and battery limits, discharge to the bottom cutoff, rest for open-circuit calibration, recharge to 100%, top balance, and automatically restore your settings.
+        </p>
+        <p class="bh-modal-desc" style="color: var(--accent-solar); margin-top: 10px;">
+          If a grid outage (<code>ISLANDED</code>) occurs at any time, calibration aborts immediately and switches to <code>PRIORITY_BACKUP</code> with 100% reserve.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnCancelCalStart">Cancel</button>
+        <button class="btn btn-primary" id="btnConfirmCalStart">▶ Start Calibration</button>
       </div>
     </div>
   </div>

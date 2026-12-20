@@ -283,6 +283,9 @@ def resolve_paths_to_models(
     When optimize=True or when concept/unified paths are supplied, uses Set Cover
     optimization to compute the exact minimal model set.
     """
+    from .battery_health import expand_derived_dependency_paths
+    paths = expand_derived_dependency_paths(paths)
+
     if optimize or any((".concept." in p or ".unified." in p) for p in paths if isinstance(p, str)):
         from .optimizer import resolve_minimal_models_for_paths
         return resolve_minimal_models_for_paths(paths, state_store=state_store, catalog=catalog)
@@ -849,8 +852,18 @@ class TieredModbusPoller:
 
     def sync_ha_selected_fields(self, selected_keys: List[str]):
         """Ensure all SunSpec models backing selected Home Assistant entities are polled (minimal set)."""
+        eff_keys = list(selected_keys)
+        cal_mgr = getattr(self.client, "calibration", None) if self.client else None
+        if cal_mgr is not None and getattr(cal_mgr, "enabled", False):
+            eff_keys.extend((
+                "battery.battery",
+                "battery.lithium_ion_string",
+                "battery.DCB105_warranty",
+                "battery.REbus_status",
+                "inverter.REbus_status",
+            ))
         ha_models = resolve_paths_to_models(
-            selected_keys,
+            eff_keys,
             catalog=self.client.catalog if self.client else None,
             state_store=self.client.state if self.client else None,
             optimize=True,

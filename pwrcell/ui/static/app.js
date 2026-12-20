@@ -4441,6 +4441,10 @@ function connectSSE() {
         handleLiveFieldUpdate(msg.field);
       } else if (msg.type === 'compound_update') {
         handleLiveCompoundUpdate(msg.field);
+      } else if (msg.type === 'calibration_update') {
+        if (bhState && bhState.open) {
+          scheduleBatteryHealthRefresh();
+        }
       }
     } catch (e) {
       // Keepalive ping or ignore
@@ -8864,3 +8868,504 @@ function showToast(message) {
 
 // Start App on DOM Ready
 document.addEventListener('DOMContentLoaded', initApp);
+
+// ── Battery Health View, Opt-In Calibration UI & Lovelace YAML Export ────
+const bhState = {
+  open: false,
+  selectedSn: null,
+  tempUnit: 'C',
+  data: null,
+  refreshTimer: null,
+  pendingRefresh: null,
+  latestYaml: '',
+};
+
+function bhEsc(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function bhFmtTemp(cVal) {
+  if (cVal === null || cVal === undefined || Number.isNaN(Number(cVal))) return '--';
+  const v = Number(cVal);
+  return bhState.tempUnit === 'F' ? `${(v * 9 / 5 + 32).toFixed(1)}°F` : `${v.toFixed(1)}°C`;
+}
+
+function bhFmtDeltaTemp(cDelta) {
+  if (cDelta === null || cDelta === undefined || Number.isNaN(Number(cDelta))) return '--';
+  const v = Number(cDelta);
+  return bhState.tempUnit === 'F' ? `${(v * 9 / 5).toFixed(1)}°F` : `${v.toFixed(1)}°C`;
+}
+
+function bhFmtNum(val, decimals = 1, suffix = '') {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '--';
+  return `${Number(val).toFixed(decimals)}${suffix}`;
+}
+
+function scheduleBatteryHealthRefresh() {
+  if (!bhState.open || bhState.pendingRefresh) return;
+  bhState.pendingRefresh = setTimeout(() => {
+    bhState.pendingRefresh = null;
+    loadBatteryHealth();
+  }, 400);
+}
+
+function setBatteryHealthViewOpen(open) {
+  bhState.open = !!open;
+  const bhView = document.getElementById('batteryHealthView');
+  const btn = document.getElementById('btnOpenBatteryHealth');
+  const explorerSelectors = ['#deviceBanner', '#optimizationBanner', '.toolbar', '#sortBar', '.table-container'];
+  if (bhState.open) {
+    explorerSelectors.forEach((sel) => {
+      const node = document.querySelector(sel);
+      if (node) {
+        if (node.dataset.bhPrevDisplay === undefined) {
+          node.dataset.bhPrevDisplay = node.style.display || '';
+        }
+        node.style.display = 'none';
+      }
+    });
+    if (bhView) bhView.style.display = 'flex';
+    if (btn) btn.classList.add('btn-open-bh-active');
+    const headerPanel = document.getElementById('headerStatusPanel');
+    if (headerPanel) headerPanel.classList.remove('mobile-open');
+    const toolsBtn = document.getElementById('btnMobileHeaderMenu');
+    if (toolsBtn) toolsBtn.setAttribute('aria-expanded', 'false');
+    loadBatteryHealth();
+    if (bhState.refreshTimer) clearInterval(bhState.refreshTimer);
+    bhState.refreshTimer = setInterval(() => {
+      if (bhState.open) loadBatteryHealth();
+    }, 5000);
+  } else {
+    if (bhView) bhView.style.display = 'none';
+    if (btn) btn.classList.remove('btn-open-bh-active');
+    explorerSelectors.forEach((sel) => {
+      const node = document.querySelector(sel);
+      if (node && node.dataset.bhPrevDisplay !== undefined) {
+        node.style.display = node.dataset.bhPrevDisplay;
+        delete node.dataset.bhPrevDisplay;
+      }
+    });
+    if (bhState.refreshTimer) {
+      clearInterval(bhState.refreshTimer);
+      bhState.refreshTimer = null;
+    }
+  }
+}
+
+async function loadBatteryHealth() {
+  const content = document.getElementById('bhContent');
+  if (!content) return;
+  try {
+    const res = await fetch(apiPath('api/battery_health'));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    bhState.data = data;
+    const bats = data.batteries || [];
+    const sel = document.getElementById('bhBatterySelect');
+    if (bats.length && (!bhState.selectedSn || !bats.some((b) => b.serial_number === bhState.selectedSn))) {
+      bhState.selectedSn = bats[0].serial_number;
+    }
+    if (sel) {
+      if (bats.length > 1) {
+        sel.style.display = '';
+        sel.innerHTML = bats
+          .map((b) => `<option value="${bhEsc(b.serial_number)}" ${b.serial_number === bhState.selectedSn ? 'selected' : ''}>${bhEsc(b.model_name || 'Battery')} (${bhEsc(b.serial_number)})</option>`)
+          .join('');
+      } else {
+        sel.style.display = 'none';
+      }
+    }
+    renderBatteryHealth();
+  } catch (err) {
+    content.innerHTML = `<div class="empty-state">Failed loading battery health: ${bhEsc(err.message)}</div>`;
+  }
+}
+
+function renderBatteryHealth() {
+  const content = document.getElementById('bhContent');
+  if (!content || !bhState.data) return;
+  const bats = bhState.data.batteries || [];
+  if (!bats.length) {
+    content.innerHTML = '<div class="empty-state">No PWRcell battery cabinets discovered yet.</div>';
+    return;
+  }
+  const entry = bats.find((b) => b.serial_number === bhState.selectedSn) || bats[0];
+  const h = entry.health || {};
+  const cal = entry.calibration || {};
+  const calEnabled = !!bhState.data.calibration_enabled;
+  const cfg = cal.config || {};
+  const modules = h.modules || [];
+
+  const statusMap = {
+    healthy: { cls: 'bh-badge-healthy', label: '🟢 Healthy & Balanced' },
+    watch: { cls: 'bh-badge-watch', label: '🟡 Watch Skew / Thermal Gradient' },
+    attention: { cls: 'bh-badge-attention', label: '🔴 Attention Needed' },
+    unknown: { cls: '', label: '⚪ Waiting for Telemetry' },
+  };
+  const hBadge = statusMap[h.health_status || 'unknown'] || statusMap.unknown;
+
+  const chgMwh = h.charged_energy_wh != null ? (h.charged_energy_wh / 1e6).toFixed(2) : '--';
+  const disMwh = h.discharged_energy_wh != null ? (h.discharged_energy_wh / 1e6).toFixed(2) : '--';
+
+  const moduleRows = modules.map((m) => {
+    const dv = m.delta_mean_mv != null ? `${m.delta_mean_mv >= 0 ? '+' : ''}${m.delta_mean_mv} mV` : '--';
+    const skewCls = m.cell_skew_mv == null ? '' : (m.cell_skew_mv < 15 ? 'bh-badge-healthy' : (m.cell_skew_mv < 35 ? 'bh-badge-watch' : 'bh-badge-attention'));
+    const limFlag = h.limiting_module_index === m.index && h.max_module_soh != null && m.soh != null && (h.max_module_soh - m.soh) >= 2.0 ? ' ⚠️' : '';
+    return `
+      <tr>
+        <td><strong>M${m.index}</strong></td>
+        <td>${bhFmtNum(m.soh, 1, '%')}${limFlag}</td>
+        <td>${bhFmtNum(m.soc, 1, '%')}</td>
+        <td>${bhFmtNum(m.pack_v, 2, ' V')} <span class="bh-kpi-sub">(${dv})</span></td>
+        <td>${bhFmtNum(m.cell_v_avg, 3, ' V')} <span class="bh-kpi-sub">(${bhFmtNum(m.cell_v_min, 3)}–${bhFmtNum(m.cell_v_max, 3)})</span></td>
+        <td><span class="bh-badge ${skewCls}">${m.cell_skew_mv != null ? `${m.cell_skew_mv} mV` : '--'}</span></td>
+        <td>${bhFmtTemp(m.temp_c_avg)} <span class="bh-kpi-sub">(${bhFmtTemp(m.temp_c_min)}–${bhFmtTemp(m.temp_c_max)})</span></td>
+        <td>${bhFmtDeltaTemp(m.temp_delta_c)}</td>
+      </tr>`;
+  }).join('');
+
+  const fsm = cal.state || 'IDLE';
+  const stepOrder = ['DISCHARGING', 'RESTING', 'RECHARGING', 'TOP_BALANCING'];
+  const stepIdx = stepOrder.indexOf(fsm);
+  const stepHtml = (key, label) => {
+    const idx = stepOrder.indexOf(key);
+    let cls = '';
+    if (fsm === key) cls = 'active';
+    else if (fsm === 'COMPLETING' || (stepIdx > idx)) cls = 'done';
+    return `<div class="bh-step ${cls}">${label}</div>`;
+  };
+
+  const usedKwh = Number(cal.discharged_since_kwh || 0);
+  const threshKwh = Number(cfg.usage_threshold_kwh || 450);
+  const kwhPct = threshKwh > 0 ? Math.min(100, Math.round((usedKwh / threshKwh) * 100)) : 0;
+  const kwhBarCls = kwhPct >= 100 ? 'due' : (kwhPct >= 75 ? 'warn' : '');
+
+  const days = cal.days_since_last_check != null ? Number(cal.days_since_last_check) : null;
+  const maxDays = Number(cfg.max_interval_days || 90);
+  const dayPct = (days != null && maxDays > 0) ? Math.min(100, Math.round((days / maxDays) * 100)) : 0;
+  const dayBarCls = dayPct >= 100 ? 'due' : (dayPct >= 75 ? 'warn' : '');
+
+  const minTempThreshDisplay = bhState.tempUnit === 'F'
+    ? `${(Number(cfg.min_module_temp_c || 15) * 9 / 5 + 32).toFixed(1)}°F`
+    : `${Number(cfg.min_module_temp_c || 15).toFixed(1)}°C`;
+
+  const historyRows = (cal.history || []).slice().reverse().slice(0, 8).map((item) => {
+    const ended = item.ended_at ? new Date(item.ended_at * 1000).toLocaleString() : '--';
+    const preSoh = item.pre_metrics?.soh != null ? `${item.pre_metrics.soh}%` : '--';
+    const postSoh = item.post_metrics?.soh != null ? `${item.post_metrics.soh}%` : '--';
+    return `
+      <tr>
+        <td>${bhEsc(ended)}</td>
+        <td><strong>${bhEsc(item.outcome)}</strong></td>
+        <td>${bhEsc(preSoh)} → ${bhEsc(postSoh)}</td>
+        <td>${bhEsc(item.reason || '')}</td>
+      </tr>`;
+  }).join('');
+
+  content.innerHTML = `
+    <div class="bh-card">
+      <div class="bh-card-header">
+        <h3>Pack Health &amp; ${modules.length}-Module Diagnostic Summary <span class="bh-kpi-sub">(${bhEsc(entry.serial_number)})</span></h3>
+        <span class="bh-badge ${hBadge.cls}">${hBadge.label}</span>
+      </div>
+      <div class="bh-kpi-grid">
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">State of Health</span>
+          <span class="bh-kpi-value">${bhFmtNum(h.soh, 1, '%')}</span>
+          <span class="bh-kpi-sub">${bhFmtNum(h.effective_energy_capacity_kwh, 2)} / ${bhFmtNum(h.nameplate_energy_capacity_kwh, 1)} kWh</span>
+        </div>
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">Pack Cell Skew</span>
+          <span class="bh-kpi-value">${h.cell_voltage_skew_mv != null ? `${h.cell_voltage_skew_mv} mV` : '--'}</span>
+          <span class="bh-kpi-sub">${bhFmtNum(h.min_cell_v, 3)}–${bhFmtNum(h.max_cell_v, 3)} V</span>
+        </div>
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">Module V Spread</span>
+          <span class="bh-kpi-value">${bhFmtNum(h.module_voltage_spread_v, 2, ' V')}</span>
+          <span class="bh-kpi-sub">Pack ${bhFmtNum(h.pack_voltage_v, 1, ' V')}</span>
+        </div>
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">Module Temp Spread</span>
+          <span class="bh-kpi-value">${bhFmtDeltaTemp(h.module_temperature_spread_c)}</span>
+          <span class="bh-kpi-sub">Min ${bhFmtTemp(h.min_module_temp_c)} · Max ${bhFmtTemp(h.max_module_temp_c)}</span>
+        </div>
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">Lifetime Throughput</span>
+          <span class="bh-kpi-value">${disMwh} MWh</span>
+          <span class="bh-kpi-sub">In ${chgMwh} MWh · ${bhFmtNum(h.dc_round_trip_efficiency_pct, 1, '%')} RTE · ~${bhFmtNum(h.equivalent_cycles, 0)} cyc</span>
+        </div>
+        <div class="bh-kpi">
+          <span class="bh-kpi-label">Target SoC &amp; ETA</span>
+          <span class="bh-kpi-value">${bhFmtNum(h.soc, 1, '%')} → ${bhFmtNum(h.target_soc_pct, 0, '%')}</span>
+          <span class="bh-kpi-sub">${h.estimated_runtime_h != null ? `${bhFmtNum(h.estimated_runtime_h, 2)} h` : 'Idle / At Target'} · ${bhEsc(h.system_mode || '--')}</span>
+        </div>
+      </div>
+      <div class="bh-table-wrap">
+        <table class="bh-table">
+          <thead>
+            <tr>
+              <th>Mod</th>
+              <th>SoH</th>
+              <th>SoC</th>
+              <th>Module V (Δ Mean)</th>
+              <th>Cell V Avg (Min–Max)</th>
+              <th>Intra Skew</th>
+              <th>Temp Avg (Min–Max)</th>
+              <th>Intra ΔT</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${moduleRows || '<tr><td colspan="8" style="text-align:center;">Waiting for module telemetry (Models 804 / 64252)...</td></tr>'}
+            <tr class="bh-pack-row">
+              <td>Pack</td>
+              <td>${bhFmtNum(h.soh, 1, '%')}</td>
+              <td>${bhFmtNum(h.soc, 1, '%')}</td>
+              <td>${bhFmtNum(h.pack_voltage_v, 1, ' V')}</td>
+              <td>${bhFmtNum(h.min_cell_v, 3)}–${bhFmtNum(h.max_cell_v, 3)} V</td>
+              <td>${h.cell_voltage_skew_mv != null ? `${h.cell_voltage_skew_mv} mV` : '--'}</td>
+              <td>${bhFmtTemp(h.avg_module_temp_c)}</td>
+              <td>${bhFmtDeltaTemp(h.pack_temp_span_c)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="bh-card">
+      <div class="bh-card-header">
+        <h3>BMS Calibration &amp; Health Check</h3>
+        <span class="bh-badge" id="bhCalStateBadge">${calEnabled ? bhEsc(fsm) : 'DISABLED (OPT-IN)'}</span>
+      </div>
+      <div class="bh-cal-toggle-row">
+        <div>
+          <strong>Enable BMS Calibration (Opt-In)</strong>
+          <div class="bh-kpi-sub">Publishes HA calibration controls via MQTT Discovery and enables fail-safe automated discharge → rest → recharge → top-balance cycles.</div>
+        </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="chkEnableCalibration" ${calEnabled ? 'checked' : ''} />
+          <span>${calEnabled ? 'Enabled' : 'Disabled'}</span>
+        </label>
+      </div>
+      ${calEnabled ? `
+        <div class="bh-cal-steps">
+          ${stepHtml('DISCHARGING', '1. Discharge')}
+          ${stepHtml('RESTING', `2. OCV Rest${fsm === 'RESTING' ? ` (${bhFmtNum(cal.rest_remaining_min, 1)}m)` : ''}`)}
+          ${stepHtml('RECHARGING', '3. Recharge')}
+          ${stepHtml('TOP_BALANCING', '4. Top Balance')}
+        </div>
+        <div class="bh-progress-grid">
+          <div class="bh-kpi">
+            <span class="bh-kpi-label">Discharged Since Check</span>
+            <span class="bh-kpi-value">${usedKwh.toFixed(1)} / ${threshKwh.toFixed(0)} kWh</span>
+            <div class="bh-progress-bar-bg"><div class="bh-progress-bar-fill ${kwhBarCls}" style="width:${kwhPct}%"></div></div>
+          </div>
+          <div class="bh-kpi">
+            <span class="bh-kpi-label">Days Since Last Check</span>
+            <span class="bh-kpi-value">${days != null ? days.toFixed(1) : '--'} / ${maxDays.toFixed(0)} d</span>
+            <div class="bh-progress-bar-bg"><div class="bh-progress-bar-fill ${dayBarCls}" style="width:${dayPct}%"></div></div>
+          </div>
+          <div class="bh-kpi">
+            <span class="bh-kpi-label">Pre-flight Readiness</span>
+            <span class="bh-kpi-value" style="font-size:14px;">${cal.preflight_ready ? '✅ Ready' : '⚠️ Hold'}</span>
+            <span class="bh-kpi-sub">${bhEsc(cal.preflight_reason || '')} (Min temp &gt; ${minTempThreshDisplay})</span>
+          </div>
+        </div>
+        <div class="bh-cal-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnStartCalibration" ${(!cal.preflight_ready || cal.is_active) ? 'disabled' : ''}>▶ Start Health Check</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnAbortCalibration" ${!cal.is_active ? 'disabled' : ''}>⏹ Abort</button>
+          <span class="bh-kpi-sub">${bhEsc(cal.status_detail || '')}</span>
+        </div>
+        <details class="bh-settings-details">
+          <summary style="cursor:pointer; font-size:13px; color:var(--text-secondary);">⚙️ Calibration Settings</summary>
+          <div class="bh-settings-grid">
+            <label>Usage Threshold (kWh)<input type="number" id="calCfgThreshold" min="10" max="5000" step="10" value="${bhEsc(cfg.usage_threshold_kwh ?? 450)}" /></label>
+            <label>Max Interval (Days)<input type="number" id="calCfgMaxDays" min="7" max="365" step="1" value="${bhEsc(cfg.max_interval_days ?? 90)}" /></label>
+            <label>Calibration Current (A)<input type="number" id="calCfgCurrent" min="5" max="35" step="1" value="${bhEsc(cfg.calibration_current_a ?? 14)}" /></label>
+            <label>Discharge Mode
+              <select id="calCfgMode">
+                <option value="SELL" ${cfg.discharge_mode === 'SELL' ? 'selected' : ''}>SELL (Export to Grid)</option>
+                <option value="SELF_SUPPLY" ${cfg.discharge_mode === 'SELF_SUPPLY' ? 'selected' : ''}>SELF_SUPPLY (Zero-Export Safe)</option>
+              </select>
+            </label>
+            <label>Min Module Temp (°C)<input type="number" id="calCfgMinTemp" min="5" max="40" step="0.5" value="${bhEsc(cfg.min_module_temp_c ?? 15)}" /></label>
+            <label style="flex-direction:row; align-items:center; gap:8px; padding-top:18px;">
+              <input type="checkbox" id="calCfgWriteLock" ${cfg.lock_external_writes !== false ? 'checked' : ''} />
+              Lock external MQTT writes during cycle
+            </label>
+          </div>
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnSaveCalConfig">Save Calibration Settings</button>
+          </div>
+        </details>
+        ${historyRows ? `
+          <div style="margin-top:14px;">
+            <strong style="font-size:12px; color:var(--text-secondary);">Recent Calibration History</strong>
+            <div class="bh-table-wrap" style="margin-top:6px;">
+              <table class="bh-table">
+                <thead><tr><th>Finished</th><th>Outcome</th><th>SoH</th><th>Detail</th></tr></thead>
+                <tbody>${historyRows}</tbody>
+              </table>
+            </div>
+          </div>` : ''}
+      ` : '<p class="bh-modal-desc">Calibration is currently disabled. Toggle it on above when you want to run or schedule BMS calibration cycles from Home Assistant or the Web Explorer.</p>'}
+    </div>
+  `;
+
+  // Bind dynamic handlers inside rendered card
+  const chkEnable = document.getElementById('chkEnableCalibration');
+  if (chkEnable) {
+    chkEnable.addEventListener('change', async () => {
+      try {
+        const res = await fetch(apiPath('api/battery_health/calibration/enabled'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: chkEnable.checked }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast(chkEnable.checked ? 'BMS Calibration enabled' : 'BMS Calibration disabled');
+        await loadBatteryHealth();
+      } catch (err) {
+        showToast(`Failed toggling calibration: ${err.message}`);
+        await loadBatteryHealth();
+      }
+    });
+  }
+
+  const btnStart = document.getElementById('btnStartCalibration');
+  if (btnStart) {
+    btnStart.addEventListener('click', () => {
+      const summary = document.getElementById('calConfirmSummary');
+      if (summary) {
+        summary.textContent = `This will snapshot your current settings, discharge ${entry.serial_number} in ${cfg.discharge_mode || 'SELL'} mode at ${cfg.calibration_current_a ?? 14} A to ${cfg.bottom_cutoff_soc ?? 2}%, rest ${cfg.ocv_rest_minutes ?? 60} min for OCV calibration, recharge in PRIORITY_BACKUP to 100%, top balance, and automatically restore your original settings.`;
+      }
+      document.getElementById('calStartConfirmModal')?.classList.add('open');
+    });
+  }
+
+  const btnAbort = document.getElementById('btnAbortCalibration');
+  if (btnAbort) {
+    btnAbort.addEventListener('click', async () => {
+      try {
+        const res = await fetch(apiPath(`api/battery_health/${encodeURIComponent(entry.serial_number)}/calibration/abort`), { method: 'POST' });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+        showToast('Calibration aborted and settings restored');
+        await loadBatteryHealth();
+      } catch (err) {
+        showToast(`Abort failed: ${err.message}`);
+      }
+    });
+  }
+
+  const btnSaveCfg = document.getElementById('btnSaveCalConfig');
+  if (btnSaveCfg) {
+    btnSaveCfg.addEventListener('click', async () => {
+      const body = {
+        usage_threshold_kwh: Number(document.getElementById('calCfgThreshold').value),
+        max_interval_days: Number(document.getElementById('calCfgMaxDays').value),
+        calibration_current_a: Number(document.getElementById('calCfgCurrent').value),
+        discharge_mode: document.getElementById('calCfgMode').value,
+        min_module_temp_c: Number(document.getElementById('calCfgMinTemp').value),
+        lock_external_writes: !!document.getElementById('calCfgWriteLock').checked,
+      };
+      try {
+        const res = await fetch(apiPath(`api/battery_health/${encodeURIComponent(entry.serial_number)}/calibration/config`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast('Calibration settings saved');
+        await loadBatteryHealth();
+      } catch (err) {
+        showToast(`Failed saving settings: ${err.message}`);
+      }
+    });
+  }
+}
+
+async function fetchLovelaceYamlExport() {
+  const sn = bhState.selectedSn;
+  const out = document.getElementById('lovelaceYamlOutput');
+  if (!sn || !out) return;
+  const tempUnit = document.getElementById('lovelaceTempUnit')?.value || 'F';
+  const incCal = document.getElementById('lovelaceIncludeCal')?.checked ? '1' : '0';
+  out.textContent = 'Generating Lovelace view YAML...';
+  try {
+    const res = await fetch(apiPath(`api/battery_health/${encodeURIComponent(sn)}/lovelace_yaml?temp_unit=${encodeURIComponent(tempUnit)}&include_calibration=${incCal}`));
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+    bhState.latestYaml = payload.yaml || '';
+    out.textContent = bhState.latestYaml;
+  } catch (err) {
+    out.textContent = `Error: ${err.message}`;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('btnOpenBatteryHealth')?.addEventListener('click', () => setBatteryHealthViewOpen(!bhState.open));
+  document.getElementById('btnBackToExplorer')?.addEventListener('click', () => setBatteryHealthViewOpen(false));
+  document.getElementById('btnRefreshBatteryHealth')?.addEventListener('click', loadBatteryHealth);
+  document.getElementById('bhBatterySelect')?.addEventListener('change', (e) => {
+    bhState.selectedSn = e.target.value;
+    renderBatteryHealth();
+  });
+  document.getElementById('bhTempUnitSelect')?.addEventListener('change', (e) => {
+    bhState.tempUnit = e.target.value;
+    renderBatteryHealth();
+  });
+  document.getElementById('btnOpenLovelaceExport')?.addEventListener('click', () => {
+    const unitSel = document.getElementById('lovelaceTempUnit');
+    if (unitSel) unitSel.value = bhState.tempUnit;
+    const incCal = document.getElementById('lovelaceIncludeCal');
+    if (incCal && bhState.data) incCal.checked = !!bhState.data.calibration_enabled;
+    document.getElementById('lovelaceExportModal')?.classList.add('open');
+    fetchLovelaceYamlExport();
+  });
+  document.getElementById('btnCloseLovelaceExport')?.addEventListener('click', () => {
+    document.getElementById('lovelaceExportModal')?.classList.remove('open');
+  });
+  document.getElementById('lovelaceTempUnit')?.addEventListener('change', fetchLovelaceYamlExport);
+  document.getElementById('lovelaceIncludeCal')?.addEventListener('change', fetchLovelaceYamlExport);
+  document.getElementById('btnCopyLovelaceYaml')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(bhState.latestYaml || '');
+      showToast('Lovelace YAML copied to clipboard');
+    } catch {
+      showToast('Select and copy YAML manually');
+    }
+  });
+  document.getElementById('btnDownloadLovelaceYaml')?.addEventListener('click', () => {
+    const blob = new Blob([bhState.latestYaml || ''], { type: 'text/yaml' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `pwrcell_battery_health_${(bhState.selectedSn || 'battery').toLowerCase()}.yaml`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  document.getElementById('btnCloseCalConfirm')?.addEventListener('click', () => {
+    document.getElementById('calStartConfirmModal')?.classList.remove('open');
+  });
+  document.getElementById('btnCancelCalStart')?.addEventListener('click', () => {
+    document.getElementById('calStartConfirmModal')?.classList.remove('open');
+  });
+  document.getElementById('btnConfirmCalStart')?.addEventListener('click', async () => {
+    document.getElementById('calStartConfirmModal')?.classList.remove('open');
+    const sn = bhState.selectedSn;
+    if (!sn) return;
+    try {
+      const res = await fetch(apiPath(`api/battery_health/${encodeURIComponent(sn)}/calibration/start`), { method: 'POST' });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+      showToast('BMS calibration started');
+      await loadBatteryHealth();
+    } catch (err) {
+      showToast(`Start blocked: ${err.message}`);
+      await loadBatteryHealth();
+    }
+  });
+});
