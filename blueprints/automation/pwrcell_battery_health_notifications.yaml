@@ -1,0 +1,198 @@
+blueprint:
+  name: PWRcell Battery Health Check Notifications
+  description: >-
+    Sends push notifications for Generac PWRcell BMS calibration phase transitions
+    (Discharging, OCV Rest, Recharging, Top Balancing, Complete, Aborted, Outage Aborted)
+    and an optional daily reminder when a health check is due and pre-flight conditions are met.
+  domain: automation
+  source_url: https://github.com/edalquist/pwrcell_sunspec/blob/main/blueprints/automation/pwrcell_battery_health_notifications.yaml
+  input:
+    health_check_state:
+      name: Health Check State Sensor
+      description: The PWRcell battery Health Check State enum sensor.
+      selector:
+        entity:
+          domain: sensor
+    health_check_due:
+      name: Health Check Due Binary Sensor
+      description: Binary sensor that turns on when usage or elapsed days exceeds threshold.
+      selector:
+        entity:
+          domain: binary_sensor
+    preflight_ready:
+      name: Health Check Pre-flight Ready Binary Sensor
+      description: Binary sensor indicating inverter is GRID_CONNECTED and battery temperature is warm enough.
+      selector:
+        entity:
+          domain: binary_sensor
+    discharged_since_health_check:
+      name: Discharged Since Health Check Sensor
+      description: Energy discharged (kWh) since the last completed calibration.
+      selector:
+        entity:
+          domain: sensor
+    days_since_last_health_check:
+      name: Days Since Last Health Check Sensor
+      description: Days elapsed since the last completed calibration.
+      selector:
+        entity:
+          domain: sensor
+    soh_sensor:
+      name: Battery State of Health Sensor
+      selector:
+        entity:
+          domain: sensor
+    effective_capacity_sensor:
+      name: Effective Energy Capacity Sensor
+      selector:
+        entity:
+          domain: sensor
+    cell_skew_sensor:
+      name: Cell Voltage Skew Sensor
+      selector:
+        entity:
+          domain: sensor
+    min_module_temp_sensor:
+      name: Minimum Module Temperature Sensor
+      selector:
+        entity:
+          domain: sensor
+    notify_service:
+      name: Notification Service
+      description: Full notify action name (for example notify.mobile_app_phone).
+      selector:
+        text: {}
+    daily_reminder_time:
+      name: Daily Reminder Time
+      description: Local time to check whether a calibration reminder should be sent.
+      default: "09:00:00"
+      selector:
+        time: {}
+
+mode: queued
+max: 5
+
+variables:
+  health_check_state: !input health_check_state
+  health_check_due: !input health_check_due
+  preflight_ready: !input preflight_ready
+  discharged_since_health_check: !input discharged_since_health_check
+  days_since_last_health_check: !input days_since_last_health_check
+  soh_sensor: !input soh_sensor
+  effective_capacity_sensor: !input effective_capacity_sensor
+  cell_skew_sensor: !input cell_skew_sensor
+  min_module_temp_sensor: !input min_module_temp_sensor
+  notify_service: !input notify_service
+
+trigger:
+  - platform: time
+    at: !input daily_reminder_time
+    id: daily_reminder
+  - platform: state
+    entity_id: !input health_check_state
+    not_from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
+    id: state_changed
+
+action:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: daily_reminder
+          - condition: state
+            entity_id: !input health_check_state
+            state: "IDLE"
+          - condition: state
+            entity_id: !input health_check_due
+            state: "on"
+          - condition: state
+            entity_id: !input preflight_ready
+            state: "on"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check Due"
+              message: >-
+                Battery BMS calibration is recommended:
+                {{ states(discharged_since_health_check) }} kWh discharged,
+                {{ states(days_since_last_health_check) }} days since last check.
+                SoH: {{ states(soh_sensor) }}% ({{ states(effective_capacity_sensor) }} kWh),
+                Cell Skew: {{ states(cell_skew_sensor) }} mV,
+                Min Module Temp: {{ states(min_module_temp_sensor) }} {{ state_attr(min_module_temp_sensor, 'unit_of_measurement') or '' }}.
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'DISCHARGING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check: Discharging"
+              message: "Phase 1/4 started: Discharging to bottom cutoff. Min Module Temp: {{ states(min_module_temp_sensor) }} {{ state_attr(min_module_temp_sensor, 'unit_of_measurement') or '' }}."
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'RESTING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check: OCV Rest"
+              message: "Phase 2/4 started: Resting for open-circuit voltage calibration. Cell Skew: {{ states(cell_skew_sensor) }} mV."
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'RECHARGING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check: Recharging"
+              message: "Phase 3/4 started: Recharging in PRIORITY_BACKUP to 100% SoC."
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'TOP_BALANCING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check: Top Balancing"
+              message: "Phase 4/4 started: Passive top balance (>99.4% SoC). Cell Skew: {{ states(cell_skew_sensor) }} mV."
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'COMPLETING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check Complete"
+              message: >-
+                BMS calibration complete and daily profile restored.
+                SoH: {{ states(soh_sensor) }}% ({{ states(effective_capacity_sensor) }} kWh),
+                Cell Skew: {{ states(cell_skew_sensor) }} mV.
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'ABORTING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check Aborted"
+              message: "Calibration aborted; previous settings are being restored."
+      - conditions:
+          - condition: trigger
+            id: state_changed
+          - condition: template
+            value_template: "{{ trigger.to_state.state == 'OUTAGE_ABORTING' }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "PWRcell Health Check Aborted (Grid Outage)"
+              message: "Inverter islanded during calibration; switching to PRIORITY_BACKUP (100% reserve)."
