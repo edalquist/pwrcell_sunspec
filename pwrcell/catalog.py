@@ -390,7 +390,7 @@ def get_suggested_precision(
     """Derive Home Assistant suggested display precision for numeric sensors."""
     u = (normalize_ha_unit(unit) or "").strip()
     base: Optional[int] = None
-    if u in ("W", "VA", "VAr", "VAR", "var", "Wh", "Ws", "VAh", "varh"):
+    if u in ("W", "VA", "VAr", "VAR", "var", "Wh", "Ws", "VAh", "varh", "mV"):
         base = 0
     elif u in ("kWh", "Hz", "kVAh", "kvarh"):
         base = 2

@@ -283,6 +283,9 @@ def resolve_paths_to_models(
     When optimize=True or when concept/unified paths are supplied, uses Set Cover
     optimization to compute the exact minimal model set.
     """
+    from .battery_health import expand_derived_dependency_paths
+    paths = expand_derived_dependency_paths(paths)
+
     if optimize or any((".concept." in p or ".unified." in p) for p in paths if isinstance(p, str)):
         from .optimizer import resolve_minimal_models_for_paths
         return resolve_minimal_models_for_paths(paths, state_store=state_store, catalog=catalog)

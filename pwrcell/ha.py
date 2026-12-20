@@ -1488,8 +1488,13 @@ def generate_discovery_payload(
     elif field.units:
         payload["unit_of_measurement"] = normalize_ha_unit(field.units)
 
-    # 1. Temperature device_class and unit enforcement
-    if (
+    # 1. Temperature device_class and unit enforcement (preserve temperature_delta!)
+    is_temp_delta = payload.get("device_class") == "temperature_delta"
+    if is_temp_delta:
+        payload["unit_of_measurement"] = "°C"
+        if platform == "sensor":
+            payload["state_class"] = "measurement"
+    elif (
         sub_key_lower.endswith(("_tmpcab", "_tmpsnk", "_tmptrns", "_tmpot", "_modtmpavg", "_modtmpmax", "_modtmpmin", "_celltmpavg", "_celltmpmax", "_celltmpmin"))
         or sub_key_lower in ("inverter_tmpcab", "inverter_tmpsnk", "inverter_tmptrns", "inverter_tmpot", "rebus_status_t")
         or pt_name_lower in ("t", "tmpcab", "tmpsnk", "tmptrns", "tmpot", "modtmpavg", "modtmpmax", "modtmpmin")
@@ -1549,14 +1554,18 @@ def generate_discovery_payload(
     else:
         payload.pop("entity_category", None)
 
-    # 6. HA schema validation: enum device_class requires options
+    # 6. HA schema validation: enum requires options; timestamp forbids state_class & precision
     if payload.get("device_class") == "enum" and not payload.get("options"):
         payload.pop("device_class", None)
+    if payload.get("device_class") == "timestamp":
+        payload.pop("state_class", None)
+        payload.pop("unit_of_measurement", None)
+        payload.pop("suggested_display_precision", None)
 
     precision = None
     if (
         platform == "sensor"
-        and payload.get("device_class") != "enum"
+        and payload.get("device_class") not in ("enum", "timestamp")
         and not getattr(field, "is_enum", False)
         and not getattr(field, "is_bitfield", False)
         and getattr(field, "point_type", None) != "string"
