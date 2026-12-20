@@ -1816,3 +1816,234 @@ def is_raw_field_suppressed(
             return True
 
     return False
+
+
+def generate_calibration_discovery_payloads(
+    battery_device: UnifiedDevice,
+    gateway_device: Optional[UnifiedDevice] = None,
+    base_topic: str = "pwrcell",
+    ha_prefix: str = "homeassistant",
+) -> List[Dict[str, Any]]:
+    """Generate Home Assistant MQTT Discovery payloads for opt-in BMS calibration entities."""
+    from .calibration import ALLOWED_DISCHARGE_MODES, CalibrationState
+
+    clean_sn = battery_device.serial_number.strip().lower()
+    node_id = f"pwrcell_{clean_sn}"
+    dev_info = get_device_info(battery_device, gateway_device=gateway_device)
+    availability = [
+        {
+            "topic": f"{base_topic}/status",
+            "payload_available": "online",
+            "payload_not_available": "offline",
+        },
+        {
+            "topic": f"{base_topic}/{clean_sn}/status",
+            "payload_available": "online",
+            "payload_not_available": "offline",
+        },
+    ]
+
+    def _entry(
+        platform: str,
+        obj_id: str,
+        name: str,
+        *,
+        action: Optional[str] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        config_topic = f"{ha_prefix}/{platform}/{node_id}/{obj_id}/config"
+        state_topic = None if platform == "button" else f"{base_topic}/{clean_sn}/{obj_id}/state"
+        command_topic = (
+            f"{base_topic}/{clean_sn}/{obj_id}/set"
+            if platform in ("button", "number", "select")
+            else None
+        )
+        payload: Dict[str, Any] = {
+            "has_entity_name": True,
+            "name": name,
+            "unique_id": f"pwrcell_{clean_sn}_{obj_id}",
+            "object_id": f"{battery_device.device_type}_{clean_sn}_{obj_id}",
+            "availability_mode": "all",
+            "availability": availability,
+            "device": dev_info,
+            "origin": ORIGIN_INFO,
+        }
+        if state_topic:
+            payload["state_topic"] = state_topic
+        if command_topic:
+            payload["command_topic"] = command_topic
+        if extra:
+            payload.update(extra)
+        return {
+            "key": obj_id,
+            "platform": platform,
+            "config_topic": config_topic,
+            "state_topic": state_topic,
+            "command_topic": command_topic,
+            "action": action,
+            "device_sn": battery_device.serial_number,
+            "payload": payload,
+        }
+
+    return [
+        _entry(
+            "sensor",
+            "health_check_state",
+            "Health Check State",
+            extra={
+                "device_class": "enum",
+                "options": [s.value for s in CalibrationState],
+                "icon": "mdi:state-machine",
+            },
+        ),
+        _entry(
+            "sensor",
+            "discharged_since_health_check",
+            "Discharged Since Health Check",
+            extra={
+                "device_class": "energy",
+                "state_class": "total",
+                "unit_of_measurement": "kWh",
+                "suggested_display_precision": 2,
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "sensor",
+            "days_since_last_health_check",
+            "Days Since Last Health Check",
+            extra={
+                "device_class": "duration",
+                "state_class": "measurement",
+                "unit_of_measurement": "d",
+                "suggested_display_precision": 1,
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "sensor",
+            "health_check_rest_remaining",
+            "Health Check Rest Remaining",
+            extra={
+                "device_class": "duration",
+                "state_class": "measurement",
+                "unit_of_measurement": "min",
+                "suggested_display_precision": 1,
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "sensor",
+            "last_health_check",
+            "Last Health Check",
+            extra={
+                "device_class": "timestamp",
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "sensor",
+            "health_check_status_detail",
+            "Health Check Status Detail",
+            extra={
+                "entity_category": "diagnostic",
+                "icon": "mdi:information-outline",
+            },
+        ),
+        _entry(
+            "binary_sensor",
+            "health_check_due",
+            "Health Check Due",
+            extra={
+                "device_class": "problem",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "binary_sensor",
+            "health_check_preflight_ready",
+            "Health Check Pre-flight Ready",
+            extra={
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "entity_category": "diagnostic",
+            },
+        ),
+        _entry(
+            "button",
+            "start_health_check",
+            "Start Health Check",
+            action="start",
+            extra={
+                "icon": "mdi:battery-sync",
+            },
+        ),
+        _entry(
+            "button",
+            "abort_health_check",
+            "Abort Health Check",
+            action="abort",
+            extra={
+                "icon": "mdi:stop-circle-outline",
+            },
+        ),
+        _entry(
+            "number",
+            "health_check_usage_threshold",
+            "Health Check Usage Threshold",
+            action="config:usage_threshold_kwh",
+            extra={
+                "min": 10,
+                "max": 5000,
+                "step": 10,
+                "mode": "box",
+                "unit_of_measurement": "kWh",
+                "entity_category": "config",
+                "icon": "mdi:gauge",
+            },
+        ),
+        _entry(
+            "number",
+            "health_check_max_days",
+            "Health Check Max Days",
+            action="config:max_interval_days",
+            extra={
+                "min": 7,
+                "max": 365,
+                "step": 1,
+                "mode": "box",
+                "unit_of_measurement": "d",
+                "entity_category": "config",
+                "icon": "mdi:calendar-clock",
+            },
+        ),
+        _entry(
+            "number",
+            "health_check_current",
+            "Health Check Current",
+            action="config:calibration_current_a",
+            extra={
+                "min": 5,
+                "max": 35,
+                "step": 1,
+                "mode": "slider",
+                "device_class": "current",
+                "unit_of_measurement": "A",
+                "entity_category": "config",
+                "icon": "mdi:current-dc",
+            },
+        ),
+        _entry(
+            "select",
+            "health_check_discharge_mode",
+            "Health Check Discharge Mode",
+            action="config:discharge_mode",
+            extra={
+                "options": list(ALLOWED_DISCHARGE_MODES),
+                "entity_category": "config",
+                "icon": "mdi:transmission-tower-export",
+            },
+        ),
+    ]

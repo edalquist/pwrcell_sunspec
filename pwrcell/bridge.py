@@ -26,6 +26,7 @@ from .config import AppConfig, MqttConfig, data_dir
 from .ha import (
     collect_compound_member_keys,
     ensure_selected_field_definitions,
+    generate_calibration_discovery_payloads,
     generate_discovery_payload,
     generate_gateway_discovery_payload,
     get_default_ha_config_path,
@@ -107,6 +108,8 @@ class HomeAssistantBridge:
         self._selected_set: set[str] = set()
         self.category_overrides: Dict[str, str] = {}
         self._command_topic_to_field: Dict[str, Any] = {}
+        self._calibration_cmd_map: Dict[str, Dict[str, Any]] = {}
+        self._calibration_payload_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._published_discovery_topics: set[str] = set()
         self._active_compound_keys: set[str] = set()
         self._active_member_keys: set[str] = set()
@@ -255,6 +258,9 @@ class HomeAssistantBridge:
             # Subscribe to StateStore updates and compound view updates
             self.client.state.subscribe(self._on_field_update)
             self.client.state.subscribe_compound(self._on_compound_update)
+            cal = getattr(self.client, "calibration", None)
+            if cal is not None:
+                cal.subscribe(self._on_calibration_event)
             self._running = True
 
     def stop(self):
@@ -556,7 +562,33 @@ class HomeAssistantBridge:
         if unmatched_selected:
             logger.debug("Discovery unmatched selected keys (%d): %s", len(unmatched_selected), unmatched_selected)
 
-        # 3. Ensure top-level parent gateway device node (via_device) exists in Home Assistant
+        # 3. Publish opt-in BMS calibration entities when calibration is enabled
+        new_cal_cmd_map: Dict[str, Dict[str, Any]] = {}
+        new_cal_cache: Dict[str, List[Dict[str, Any]]] = {}
+        cal_mgr = getattr(self.client, "calibration", None)
+        if cal_mgr is not None and getattr(cal_mgr, "enabled", False):
+            for bat in self.client.state.get_devices_by_type("battery"):
+                cal_entries = generate_calibration_discovery_payloads(
+                    bat,
+                    gateway_device=gateway,
+                    base_topic=self.base_topic,
+                    ha_prefix=self.discovery_prefix,
+                )
+                new_cal_cache[bat.serial_number.strip().upper()] = cal_entries
+                for entry in cal_entries:
+                    cfg_t = entry["config_topic"]
+                    self._mqttc.publish(cfg_t, json.dumps(entry["payload"]), retain=True)
+                    current_discovery_topics.add(cfg_t)
+                    if entry.get("state_topic"):
+                        current_state_topics.add(entry["state_topic"])
+                    cmd_t = entry.get("command_topic")
+                    if cmd_t and entry.get("action"):
+                        new_cal_cmd_map[cmd_t] = entry
+                        self._mqttc.subscribe(cmd_t)
+                    published_count += 1
+                self._publish_calibration_states(bat.serial_number, cal_entries)
+
+        # 3b. Ensure top-level parent gateway device node (via_device) exists in Home Assistant
         if gateway:
             gw_payload_info = generate_gateway_discovery_payload(
                 gateway,
@@ -597,6 +629,8 @@ class HomeAssistantBridge:
 
         with self._lock:
             self._command_topic_to_field = new_command_map
+            self._calibration_cmd_map = new_cal_cmd_map
+            self._calibration_payload_cache = new_cal_cache
             self._active_compound_keys = new_active_compounds
             self._active_member_keys = new_active_member_keys
             self._payload_info_cache = new_payload_cache
@@ -889,6 +923,76 @@ class HomeAssistantBridge:
         if val_str is not None:
             self._mqttc.publish(state_topic, val_str, retain=True)
 
+    def _on_calibration_event(self, event_type: str, payload: Dict[str, Any]):
+        """React to BMS calibration opt-in toggle, config updates, and state transitions."""
+        if not self._mqttc:
+            return
+        if event_type == "enabled_changed":
+            if self.client.poller:
+                self.client.poller.sync_ha_selected_fields(self.selected_field_keys)
+            self.publish_discovery()
+            return
+        sn = payload.get("device_sn")
+        if sn:
+            with self._lock:
+                entries = self._calibration_payload_cache.get(str(sn).strip().upper())
+            if entries:
+                self._publish_calibration_states(str(sn), entries)
+
+    def _publish_calibration_states(self, device_sn: str, entries: List[Dict[str, Any]]):
+        cal_mgr = getattr(self.client, "calibration", None)
+        if not self._mqttc or cal_mgr is None:
+            return
+        status = cal_mgr.get_status(device_sn)
+        cfg = status.get("config", {})
+        values: Dict[str, Any] = {
+            "health_check_state": status.get("state"),
+            "discharged_since_health_check": status.get("discharged_since_kwh"),
+            "days_since_last_health_check": status.get("days_since_last_check"),
+            "health_check_rest_remaining": status.get("rest_remaining_min"),
+            "last_health_check": status.get("last_health_check_iso"),
+            "health_check_status_detail": status.get("status_detail", ""),
+            "health_check_due": "ON" if status.get("due") else "OFF",
+            "health_check_preflight_ready": "ON" if status.get("preflight_ready") else "OFF",
+            "health_check_usage_threshold": cfg.get("usage_threshold_kwh"),
+            "health_check_max_days": cfg.get("max_interval_days"),
+            "health_check_current": cfg.get("calibration_current_a"),
+            "health_check_discharge_mode": cfg.get("discharge_mode"),
+        }
+        for entry in entries:
+            st_topic = entry.get("state_topic")
+            if not st_topic:
+                continue
+            val = values.get(entry["key"])
+            if val is None:
+                continue
+            val_str = format_state_value(val)
+            if val_str is not None:
+                self._mqttc.publish(st_topic, val_str, retain=True)
+
+    def _execute_calibration_command_async(self, entry: Dict[str, Any], payload_str: str):
+        cal_mgr = getattr(self.client, "calibration", None)
+        if cal_mgr is None:
+            return
+        sn = entry.get("device_sn", "")
+        action = entry.get("action", "")
+        try:
+            if action == "start":
+                ok, reason = cal_mgr.start_calibration(sn)
+                logger.info("Calibration start command for %s: ok=%s (%s)", sn, ok, reason)
+            elif action == "abort":
+                ok, reason = cal_mgr.abort_calibration(sn, reason="Aborted via Home Assistant button")
+                logger.info("Calibration abort command for %s: ok=%s (%s)", sn, ok, reason)
+            elif action.startswith("config:"):
+                param = action.split(":", 1)[1]
+                val: Any = payload_str
+                if param != "discharge_mode":
+                    val = float(payload_str)
+                cal_mgr.update_config(sn, {param: val})
+                logger.info("Updated calibration config %s=%s for %s", param, val, sn)
+        except Exception as exc:
+            logger.error("Failed executing calibration command %s on %s: %s", action, sn, exc)
+
     def _on_message(self, client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage):
         """Handle incoming command messages on subscribed command topics and HA birth status."""
         topic = msg.topic
@@ -907,7 +1011,16 @@ class HomeAssistantBridge:
         logger.info("Received command on %s: %s", topic, payload_str)
 
         with self._lock:
+            cal_entry = self._calibration_cmd_map.get(topic)
             target_field = self._command_topic_to_field.get(topic)
+
+        if cal_entry is not None:
+            try:
+                self._cmd_executor.submit(self._execute_calibration_command_async, cal_entry, payload_str)
+            except RuntimeError:
+                self._cmd_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="PwrCellHACmd")
+                self._cmd_executor.submit(self._execute_calibration_command_async, cal_entry, payload_str)
+            return
 
         if not target_field:
             logger.warning("No registered field for command topic %s", topic)
@@ -922,6 +1035,15 @@ class HomeAssistantBridge:
             self._cmd_executor.submit(self._execute_command_async, target_field.key, payload_str, dev_sn)
 
     def _execute_command_async(self, field_key: str, payload_str: str, device_sn: Optional[str] = None):
+        cal_mgr = getattr(self.client, "calibration", None)
+        if cal_mgr is not None and cal_mgr.is_external_write_locked(device_sn, field_key):
+            logger.warning(
+                "Ignored external MQTT command for %s=%s (device=%s) because BMS battery calibration is active and write-locked",
+                field_key,
+                payload_str,
+                device_sn,
+            )
+            return
         try:
             confirmed_val = self.client.controls.write_field(field_key, payload_str, device_sn=device_sn)
             logger.info("Executed command for %s (device=%s): confirmed=%s", field_key, device_sn, confirmed_val)

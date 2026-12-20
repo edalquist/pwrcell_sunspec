@@ -852,8 +852,18 @@ class TieredModbusPoller:
 
     def sync_ha_selected_fields(self, selected_keys: List[str]):
         """Ensure all SunSpec models backing selected Home Assistant entities are polled (minimal set)."""
+        eff_keys = list(selected_keys)
+        cal_mgr = getattr(self.client, "calibration", None) if self.client else None
+        if cal_mgr is not None and getattr(cal_mgr, "enabled", False):
+            eff_keys.extend((
+                "battery.battery",
+                "battery.lithium_ion_string",
+                "battery.DCB105_warranty",
+                "battery.REbus_status",
+                "inverter.REbus_status",
+            ))
         ha_models = resolve_paths_to_models(
-            selected_keys,
+            eff_keys,
             catalog=self.client.catalog if self.client else None,
             state_store=self.client.state if self.client else None,
             optimize=True,

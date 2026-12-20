@@ -62,8 +62,13 @@ class PwrcellClient:
         self.mqtt = mqtt_client
         self.bridge: Optional[Any] = None
         self.controls = ControlDispatcher(self.modbus, self.state, self.catalog)
+        from .calibration import BatteryCalibrationManager
+        self.calibration = BatteryCalibrationManager(self.state, self.controls)
         from .battery_health import BatteryHealthCalculator
-        self.battery_health = BatteryHealthCalculator(self.state)
+        self.battery_health = BatteryHealthCalculator(
+            self.state,
+            calibration_state_provider=self.calibration.get_state,
+        )
         self.is_mock = is_mock
         self._mock_generator: Optional[MockTelemetryGenerator] = None
         self._sim_thread: Optional[threading.Thread] = None
@@ -145,6 +150,9 @@ class PwrcellClient:
         if poller:
             poller.stop()
 
+        if getattr(self, "calibration", None):
+            self.calibration.stop()
+
         if sim_thread and sim_thread.is_alive():
             sim_thread.join(timeout=2.0)
             if sim_thread.is_alive():
@@ -208,6 +216,7 @@ class PwrcellClient:
         # Refresh model assignments with discovered mock device state
         self.poller.refresh_model_resolutions()
         self.battery_health.attach()
+        self.calibration.start()
 
         # Start simulated telemetry ticker thread
         self._mock_generator = MockTelemetryGenerator()
@@ -320,6 +329,7 @@ class PwrcellClient:
 
         self.load_or_discover_devices()
         self.battery_health.attach()
+        self.calibration.start()
 
         if self.config.enable_polling:
             self.poller.start()
