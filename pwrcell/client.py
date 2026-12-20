@@ -215,11 +215,15 @@ class PwrcellClient:
 
         # Refresh model assignments with discovered mock device state
         self.poller.refresh_model_resolutions()
+
+        # Populate an initial simulated MQTT telemetry snapshot deterministically
+        # so derived health metrics, UI views, and tests never race thread startup.
+        self._mock_generator = MockTelemetryGenerator()
+        self._mock_sim_tick()
         self.battery_health.attach()
         self.calibration.start()
 
         # Start simulated telemetry ticker thread
-        self._mock_generator = MockTelemetryGenerator()
         self._sim_stop.clear()
         self._sim_thread = threading.Thread(
             target=self._mock_sim_loop,
@@ -228,83 +232,87 @@ class PwrcellClient:
         )
         self._sim_thread.start()
 
+    def _mock_sim_tick(self):
+        if self._mock_generator:
+            rec_set = self._mock_generator.tick(elapsed_seconds=MOCK_TICK_SECONDS)
+            snapshot = MqttClient._parse_snapshot(rec_set)
+            self.state.update_from_telemetry_snapshot(snapshot)
+
+            # Dynamically sync mock Modbus registers with simulated telemetry
+            inv = self.state.get_inverter()
+            if inv:
+                self.state.set_field(
+                    device_sn=inv.serial_number,
+                    name="CTPow",
+                    label="Current Transformer Power",
+                    description="Grid CT power",
+                    value=-round(snapshot.grid_power_w, 1),
+                    raw_value=-round(snapshot.grid_power_w, 1),
+                    units="W",
+                    sub_group="inverter_status",
+                )
+                self.state.set_field(
+                    device_sn=inv.serial_number,
+                    name="SysMd",
+                    label="System Operating Mode",
+                    description="Inverter operating mode",
+                    value=snapshot.system_mode_name,
+                    raw_value=snapshot.system_mode,
+                    sub_group="inverter_status",
+                )
+            bat = self.state.get_battery()
+            if bat:
+                self.state.set_field(
+                    device_sn=bat.serial_number,
+                    name="W",
+                    label="Battery Real Power",
+                    description="Battery DC power",
+                    value=round(snapshot.battery_power_w, 1),
+                    raw_value=round(snapshot.battery_power_w, 1),
+                    units="W",
+                    sub_group="DCB105_warranty",
+                )
+                if snapshot.battery_soc is not None:
+                    self.state.set_field(
+                        device_sn=bat.serial_number,
+                        name="SoC",
+                        label="State of Charge",
+                        description="Battery state of charge",
+                        value=round(snapshot.battery_soc, 1),
+                        raw_value=round(snapshot.battery_soc, 1),
+                        units="%",
+                        sub_group="battery",
+                    )
+                if snapshot.battery_soh is not None:
+                    self.state.set_field(
+                        device_sn=bat.serial_number,
+                        name="SoH",
+                        label="State of Health",
+                        description="Battery state of health",
+                        value=round(snapshot.battery_soh, 1),
+                        raw_value=round(snapshot.battery_soh, 1),
+                        units="%",
+                        sub_group="battery",
+                    )
+            beacon = self.state.get_beacon()
+            if beacon:
+                self.state.set_field(
+                    device_sn=beacon.serial_number,
+                    name="SysMd",
+                    label="System Operating Mode",
+                    description="Beacon master operating mode",
+                    value=snapshot.system_mode_name,
+                    raw_value=snapshot.system_mode,
+                    sub_group="REbus_dir",
+                )
+
     def _mock_sim_loop(self):
         logger.debug("Mock simulation telemetry loop running")
         while self._running and not self._sim_stop.is_set():
-            if self._mock_generator:
-                rec_set = self._mock_generator.tick(elapsed_seconds=MOCK_TICK_SECONDS)
-                snapshot = MqttClient._parse_snapshot(rec_set)
-                self.state.update_from_telemetry_snapshot(snapshot)
-
-                # Dynamically sync mock Modbus registers with simulated telemetry
-                inv = self.state.get_inverter()
-                if inv:
-                    self.state.set_field(
-                        device_sn=inv.serial_number,
-                        name="CTPow",
-                        label="Current Transformer Power",
-                        description="Grid CT power",
-                        value=-round(snapshot.grid_power_w, 1),
-                        raw_value=-round(snapshot.grid_power_w, 1),
-                        units="W",
-                        sub_group="inverter_status",
-                    )
-                    self.state.set_field(
-                        device_sn=inv.serial_number,
-                        name="SysMd",
-                        label="System Operating Mode",
-                        description="Inverter operating mode",
-                        value=snapshot.system_mode_name,
-                        raw_value=snapshot.system_mode,
-                        sub_group="inverter_status",
-                    )
-                bat = self.state.get_battery()
-                if bat:
-                    self.state.set_field(
-                        device_sn=bat.serial_number,
-                        name="W",
-                        label="Battery Real Power",
-                        description="Battery DC power",
-                        value=round(snapshot.battery_power_w, 1),
-                        raw_value=round(snapshot.battery_power_w, 1),
-                        units="W",
-                        sub_group="DCB105_warranty",
-                    )
-                    if snapshot.battery_soc is not None:
-                        self.state.set_field(
-                            device_sn=bat.serial_number,
-                            name="SoC",
-                            label="State of Charge",
-                            description="Battery state of charge",
-                            value=round(snapshot.battery_soc, 1),
-                            raw_value=round(snapshot.battery_soc, 1),
-                            units="%",
-                            sub_group="battery",
-                        )
-                    if snapshot.battery_soh is not None:
-                        self.state.set_field(
-                            device_sn=bat.serial_number,
-                            name="SoH",
-                            label="State of Health",
-                            description="Battery state of health",
-                            value=round(snapshot.battery_soh, 1),
-                            raw_value=round(snapshot.battery_soh, 1),
-                            units="%",
-                            sub_group="battery",
-                        )
-                beacon = self.state.get_beacon()
-                if beacon:
-                    self.state.set_field(
-                        device_sn=beacon.serial_number,
-                        name="SysMd",
-                        label="System Operating Mode",
-                        description="Beacon master operating mode",
-                        value=snapshot.system_mode_name,
-                        raw_value=snapshot.system_mode,
-                        sub_group="REbus_dir",
-                    )
-
             self._sim_stop.wait(MOCK_TICK_SECONDS)
+            if not self._running or self._sim_stop.is_set():
+                break
+            self._mock_sim_tick()
 
     def _start_live_mode(self):
         """Connect Modbus and MQTT and load discovered devices."""
