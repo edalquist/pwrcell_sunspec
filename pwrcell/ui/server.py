@@ -27,7 +27,7 @@ from ..ha import (
     save_ha_config,
 )
 from ..state import StateField
-from .routes import control, devices, grouping, ha
+from .routes import battery_health, control, devices, grouping, ha
 
 logger = logging.getLogger(__name__)
 
@@ -79,11 +79,26 @@ def create_app(client: PwrcellClient) -> Flask:
         }
         _broadcast_sse(queues_snapshot, event_data)
 
-    # Subscribe to state store changes and compound view updates
+    def on_calibration_event(event_type: str, payload: dict):
+        with sse_lock:
+            if not sse_queues:
+                return
+            queues_snapshot = list(sse_queues)
+        event_data = {
+            "type": "calibration_update",
+            "event": event_type,
+            "payload": payload,
+        }
+        _broadcast_sse(queues_snapshot, event_data)
+
+    # Subscribe to state store changes, compound view updates, and calibration events
     client.state.subscribe(on_field_change)
     client.state.subscribe_compound(on_compound_change)
+    cal_mgr = getattr(client, "calibration", None)
+    if cal_mgr is not None:
+        cal_mgr.subscribe(on_calibration_event)
 
-    for module in (devices, grouping, control, ha):
+    for module in (devices, grouping, control, ha, battery_health):
         app.register_blueprint(module.create_blueprint(client))
 
     @app.route("/")

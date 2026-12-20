@@ -67,6 +67,7 @@ class TestWebExplorerBrowserUI(unittest.TestCase):
             mock.patch("pwrcell.bridge.get_default_published_topics_path", return_value=tmp / ".ha_published_topics.json"),
             mock.patch("pwrcell.grouping.get_default_grouping_config_path", return_value=tmp / "custom_groupings.yaml"),
             mock.patch("pwrcell.mapping._resolve_mappings_path", return_value=tmp_mappings),
+            mock.patch("pwrcell.calibration.get_default_calibration_state_path", return_value=tmp / "battery_calibration.json"),
         ]
         for p in cls._patches:
             p.start()
@@ -948,6 +949,40 @@ class TestWebExplorerBrowserUI(unittest.TestCase):
         self.assertFalse(page.locator("#btnMobileDevices").is_visible())
         self._assert_no_horizontal_overflow(page, "resize-back-desktop")
 
+        self._assert_clean_errors(page_errors, console_errors)
+
+    def test_battery_health_view_calibration_toggle_and_yaml_export(self):
+        # Desktop viewport
+        page, page_errors, console_errors = self._new_page(DESKTOP_WIDE)
+        self._goto_and_wait_ready(page)
+
+        page.locator("#btnOpenBatteryHealth").click()
+        page.locator("#batteryHealthView").wait_for(state="visible")
+        page.locator("#chkEnableCalibration").wait_for(state="visible")
+        self.assertIn("DISABLED", page.locator("#bhCalStateBadge").inner_text())
+
+        # Toggle opt-in calibration ON and verify controls appear
+        page.locator("#chkEnableCalibration").click()
+        page.locator("#btnStartCalibration").wait_for(state="visible")
+        self._assert_no_horizontal_overflow(page, "battery-health-desktop")
+
+        # Open Lovelace YAML export modal and verify generated YAML renders
+        page.locator("#btnOpenLovelaceExport").click()
+        page.locator("#lovelaceExportModal.open").wait_for(state="visible")
+        page.wait_for_function("() => (document.getElementById('lovelaceYamlOutput')?.textContent || '').includes('battery-health')")
+        page.locator("#btnCloseLovelaceExport").click()
+
+        # Toggle calibration back OFF so subsequent tests start cleanly
+        page.locator("#chkEnableCalibration").click()
+        page.wait_for_function("() => (document.getElementById('bhCalStateBadge')?.textContent || '').includes('DISABLED')")
+
+        # Mobile viewport overflow check
+        page.set_viewport_size(MOBILE_IPHONE)
+        page.wait_for_timeout(150)
+        self._assert_no_horizontal_overflow(page, "battery-health-mobile-390")
+
+        page.locator("#btnBackToExplorer").click()
+        page.locator("#batteryHealthView").wait_for(state="hidden")
         self._assert_clean_errors(page_errors, console_errors)
 
 
