@@ -84,6 +84,7 @@ class ConceptView:
     raw_value: Any = None
     latest_source: str = "NONE"
     latest_updated: float = 0.0
+    mqtt_stale_fallback: bool = False
 
     # Comparison / Discrepancy analysis:
     delta: Optional[float] = None
@@ -359,6 +360,7 @@ class ConceptView:
             "latest_source": self.latest_source,
             "latest_updated": self.latest_updated,
             "last_updated": self.latest_updated,
+            "mqtt_stale_fallback": self.mqtt_stale_fallback,
             "mqtt_key": self.mqtt_key,
             "mqtt_value": self.mqtt_value,
             "modbus_key": self.modbus_key,

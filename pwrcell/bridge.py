@@ -776,9 +776,11 @@ class HomeAssistantBridge:
             return
 
         # If MQTT is selected on this compound view, ignore any updates sourced from Modbus
+        # UNLESS the compound view explicitly failed over due to stale MQTT telemetry.
         if (
             getattr(c_view, "latest_source", None) != FieldSource.MQTT_PUSH.value
             and getattr(c_view, "mqtt_value", None) is not None
+            and not getattr(c_view, "mqtt_stale_fallback", False)
         ):
             from .grouping import load_custom_groupings
             custom_data = load_custom_groupings()
