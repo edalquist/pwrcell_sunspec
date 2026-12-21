@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.1](https://github.com/edalquist/pwrcell_sunspec/compare/v3.11.0...v3.11.1) (2026-12-21)
+
+
+### Fixed
+
+* **deps:** update python non-major dependencies ([#50](https://github.com/edalquist/pwrcell_sunspec/issues/50)) ([7991d24](https://github.com/edalquist/pwrcell_sunspec/commit/7991d249df8baf9380f27d6121d5a017d64e424d))
+
 ## [3.11.0](https://github.com/edalquist/pwrcell_sunspec/compare/v3.10.3...v3.11.0) (2026-12-20)
 
 
